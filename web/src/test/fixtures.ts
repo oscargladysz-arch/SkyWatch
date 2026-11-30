@@ -1,6 +1,7 @@
 /**
- * Test fixtures are the real bundles in web/public/data (exporter output, or the dev
- * sample from scripts/make-sample-data.mjs when no export exists yet).
+ * Test fixtures: the deterministic demo bundles that src/test/globalSetup.ts generates into
+ * web/.test-data/ with scripts/make-sample-data.mjs. Never web/public/data, which holds
+ * whatever the latest live scrape exported.
  */
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -8,7 +9,7 @@ import type { NationBundle, SummaryBundle, TelemetryDoc } from '../types/bundles
 
 // vite.config.ts passes the absolute web/ path (import.meta.url is not a file: URL under jsdom).
 const WEB_ROOT = process.env.SKYWATCH_WEB_ROOT ?? process.cwd()
-export const DATA_DIR = join(WEB_ROOT, 'public', 'data') + '/'
+export const DATA_DIR = join(WEB_ROOT, '.test-data') + '/'
 const MASTER = join(WEB_ROOT, '..', 'config', 'nations_master.json')
 
 const readJson = <T,>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T

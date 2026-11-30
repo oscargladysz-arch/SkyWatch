@@ -14,7 +14,6 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint --deny-warnings",
     "typecheck": "tsc -b",
-    "pretest": "node scripts/make-sample-data.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "preview": "vite preview"

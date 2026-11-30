@@ -8,6 +8,7 @@ __pycache__/
 # --- Node / web ---
 node_modules/
 web/dist/
+web/.test-data/
 web/.vite/
 web/coverage/
 *.tsbuildinfo

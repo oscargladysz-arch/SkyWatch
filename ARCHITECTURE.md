@@ -569,7 +569,7 @@ def mock_transport(catalog: Catalog, settings: Settings, *, now: datetime, seed:
   - Export: valid against `schemas/`, 167 nation files, 6 routes per city.
   - E2E multi-day `--mock-api` simulation: routes reach VERIFIED on day 8, alerts fire once and dedup holds.
   - Demo isolation: live `data/` untouched.
-- **web**: Vitest renders the directory with **all 167 nations** and every `nations/*.json` drill-down (6 airport rows per city). `react-globe.gl` is mocked in jsdom. Color parity uses the golden values in §7.4.
+- **web**: Vitest renders the directory with **all 167 nations** and every `nations/*.json` drill-down (6 airport rows per city). `react-globe.gl` is mocked in jsdom. Color parity uses the golden values in §7.4. Tests read a deterministic demo dataset that `scripts/make-sample-data.mjs` writes to `web/.test-data/` (Vitest `globalSetup`), never `web/public/data`, which the scraper overwrites with live data.
 - **Release gate**: `pytest` green → `python -m skywatch.run --seed-demo` → `npm run lint && npm run test && npm run build` with zero errors → browser check of the globe, directory and drill-downs.
 
 ## 15. Health rules (computed in `TelemetryRecorder.finalize`)

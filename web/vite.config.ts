@@ -32,6 +32,8 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // Writes the deterministic test dataset (web/.test-data/); tests never read public/data.
+    globalSetup: ['./src/test/globalSetup.ts'],
     setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
     // Dates must render as calendar dates in every timezone; run tests far from UTC.
