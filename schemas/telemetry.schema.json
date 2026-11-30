@@ -1,0 +1,745 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skywatch.invalid/schemas/telemetry.schema.json",
+  "title": "SkyWatch TelemetryDoc (web/public/data/telemetry.json == data/telemetry.json)",
+  "description": "Mirrors the TelemetryDoc TypeScript interface in ARCHITECTURE.md §9.3. current === runs[runs.length - 1] (asserted by tests).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "mode",
+    "generated_at",
+    "health",
+    "schedule",
+    "current",
+    "runs",
+    "providers",
+    "airports",
+    "coverage",
+    "baseline_maturity_pct"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "mode": {
+      "$ref": "#/$defs/Mode"
+    },
+    "generated_at": {
+      "$ref": "#/$defs/Timestamp"
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reasons"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/HealthStatus"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cron",
+        "cadence_hours",
+        "last_run_at",
+        "next_run_at"
+      ],
+      "properties": {
+        "cron": {
+          "type": "string"
+        },
+        "cadence_hours": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "last_run_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_run_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "current": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RunRecord"
+      },
+      "maxItems": 60
+    },
+    "providers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "travelpayouts",
+        "serpapi"
+      ],
+      "properties": {
+        "travelpayouts": {
+          "$ref": "#/$defs/ProviderHealth"
+        },
+        "serpapi": {
+          "$ref": "#/$defs/SerpApiHealth"
+        }
+      }
+    },
+    "airports": {
+      "description": "Keyed by origin; all 6 present.",
+      "type": "object",
+      "required": [
+        "EWR",
+        "JFK",
+        "PHL",
+        "IAD",
+        "BWI",
+        "DCA"
+      ],
+      "propertyNames": {
+        "$ref": "#/$defs/OriginCode"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/AirportHealth"
+      }
+    },
+    "coverage": {
+      "$ref": "#/$defs/Coverage"
+    },
+    "baseline_maturity_pct": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    }
+  },
+  "$defs": {
+    "Mode": {
+      "type": "string",
+      "enum": [
+        "live",
+        "mock",
+        "demo"
+      ]
+    },
+    "RunMode": {
+      "type": "string",
+      "enum": [
+        "live",
+        "dry_run",
+        "mock",
+        "demo"
+      ]
+    },
+    "OriginCode": {
+      "type": "string",
+      "enum": [
+        "EWR",
+        "JFK",
+        "PHL",
+        "IAD",
+        "BWI",
+        "DCA"
+      ]
+    },
+    "HealthStatus": {
+      "type": "string",
+      "enum": [
+        "HEALTHY",
+        "DEGRADED",
+        "ERROR"
+      ]
+    },
+    "ProviderStatus": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "degraded",
+        "error",
+        "not_configured",
+        "quota_exhausted",
+        "disabled",
+        "skipped"
+      ]
+    },
+    "Date": {
+      "description": "Calendar date YYYY-MM-DD.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "Timestamp": {
+      "description": "ISO-8601 UTC timestamp with second precision, e.g. 2026-11-29T18:00:07Z.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+    },
+    "LatencyStats": {
+      "description": "Int ms; nearest-rank; zeros when n=0.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "n",
+        "avg",
+        "p50",
+        "p95",
+        "max"
+      ],
+      "properties": {
+        "n": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "avg": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "p50": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "p95": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "RequestCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total",
+        "ok",
+        "errors",
+        "http_429",
+        "retries"
+      ],
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ok": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "errors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "http_429": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "retries": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "Coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nations_total",
+        "live",
+        "warming_up",
+        "no_data",
+        "gateway_mapped",
+        "cities_total",
+        "routes_total",
+        "routes_with_fares",
+        "routes_verified",
+        "routes_warming"
+      ],
+      "properties": {
+        "nations_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "live": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warming_up": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "no_data": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gateway_mapped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cities_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "routes_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "routes_with_fares": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "routes_verified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "routes_warming": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "ProviderRunStats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "requests",
+        "latency_ms"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ProviderStatus"
+        },
+        "requests": {
+          "$ref": "#/$defs/RequestCounts"
+        },
+        "latency_ms": {
+          "$ref": "#/$defs/LatencyStats"
+        }
+      }
+    },
+    "OriginRunStats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requests",
+        "latency_ms",
+        "fares_found"
+      ],
+      "properties": {
+        "requests": {
+          "$ref": "#/$defs/RequestCounts"
+        },
+        "latency_ms": {
+          "$ref": "#/$defs/LatencyStats"
+        },
+        "fares_found": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "RunRecord": {
+      "description": "RunRecord: one pipeline run (run_id == started_at).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "started_at",
+        "finished_at",
+        "duration_s",
+        "mode",
+        "status",
+        "reasons",
+        "requests",
+        "success_pct",
+        "latency_ms",
+        "by_provider",
+        "by_origin",
+        "stages",
+        "fares_found",
+        "routes_updated",
+        "deals_found",
+        "alerts_sent",
+        "coverage",
+        "baseline_maturity_pct",
+        "notes"
+      ],
+      "properties": {
+        "run_id": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "started_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "finished_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "duration_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "mode": {
+          "$ref": "#/$defs/RunMode"
+        },
+        "status": {
+          "$ref": "#/$defs/HealthStatus"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requests": {
+          "$ref": "#/$defs/RequestCounts"
+        },
+        "success_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "latency_ms": {
+          "$ref": "#/$defs/LatencyStats"
+        },
+        "by_provider": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ProviderRunStats"
+          }
+        },
+        "by_origin": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/OriginRunStats"
+          }
+        },
+        "stages": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "bulk",
+            "gapfill",
+            "serpapi"
+          ],
+          "properties": {
+            "bulk": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "requests",
+                "fares"
+              ],
+              "properties": {
+                "requests": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "fares": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "gapfill": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "requests",
+                "routes_checked",
+                "routes_found",
+                "routes_pending",
+                "budget_exhausted"
+              ],
+              "properties": {
+                "requests": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "routes_checked": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "routes_found": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "routes_pending": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "budget_exhausted": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "serpapi": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "requests",
+                "fares"
+              ],
+              "properties": {
+                "requests": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "fares": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        },
+        "fares_found": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "routes_updated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deals_found": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "alerts_sent": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "coverage": {
+          "$ref": "#/$defs/Coverage"
+        },
+        "baseline_maturity_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ProviderHealth": {
+      "description": "ProviderHealth (latest run).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "last_ok_at",
+        "last_error",
+        "requests",
+        "latency_ms"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ProviderStatus"
+        },
+        "last_ok_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requests": {
+          "$ref": "#/$defs/RequestCounts"
+        },
+        "latency_ms": {
+          "$ref": "#/$defs/LatencyStats"
+        }
+      }
+    },
+    "SerpApiHealth": {
+      "description": "ProviderHealth & { quota: SerpQuota }.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "last_ok_at",
+        "last_error",
+        "requests",
+        "latency_ms",
+        "quota"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ProviderStatus"
+        },
+        "last_ok_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requests": {
+          "$ref": "#/$defs/RequestCounts"
+        },
+        "latency_ms": {
+          "$ref": "#/$defs/LatencyStats"
+        },
+        "quota": {
+          "$ref": "#/$defs/SerpQuota"
+        }
+      }
+    },
+    "SerpQuota": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "month",
+        "used_this_month",
+        "monthly_cap",
+        "provider_monthly_limit",
+        "day",
+        "used_today",
+        "daily_cap",
+        "next_origin_index"
+      ],
+      "properties": {
+        "month": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "used_this_month": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "monthly_cap": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "provider_monthly_limit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "day": {
+          "$ref": "#/$defs/Date"
+        },
+        "used_today": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "daily_cap": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "next_origin_index": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "AirportHealth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "routes_tracked",
+        "routes_with_fares",
+        "routes_verified",
+        "requests",
+        "errors",
+        "avg_latency_ms",
+        "p95_latency_ms"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/HealthStatus"
+        },
+        "routes_tracked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "routes_with_fares": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "routes_verified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requests": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "errors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "avg_latency_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "p95_latency_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

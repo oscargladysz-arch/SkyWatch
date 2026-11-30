@@ -1,0 +1,190 @@
+/**
+ * Data layer (ARCHITECTURE.md §10): summary.json + telemetry.json load at startup and
+ * refresh every 10 minutes with a cache-busting query param. Nation bundles load lazily
+ * and are cached per export (keyed by summary.generated_at).
+ */
+import { useCallback, useEffect, useState } from 'react'
+import type { NationBundle, SummaryBundle, TelemetryDoc } from '../types/bundles'
+
+export const REFRESH_MS = 10 * 60 * 1000
+
+/** Base URL of the exported bundles; relative so the site works under any Pages path. */
+export const DATA_BASE = `${import.meta.env.BASE_URL}data/`
+
+export class DataError extends Error {
+  readonly path: string
+  readonly status: number | null
+
+  constructor(path: string, status: number | null, message: string) {
+    super(message)
+    this.name = 'DataError'
+    this.path = path
+    this.status = status
+  }
+}
+
+export function dataUrl(path: string, version?: string | number | null): string {
+  const url = `${DATA_BASE}${path}`
+  return version === undefined || version === null ? url : `${url}?v=${encodeURIComponent(String(version))}`
+}
+
+export async function fetchJson<T>(path: string, version?: string | number | null, signal?: AbortSignal): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(dataUrl(path, version), { signal, cache: 'no-cache' })
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err
+    throw new DataError(path, null, `Network error while loading ${path}`)
+  }
+  if (!res.ok) throw new DataError(path, res.status, `Loading ${path} failed with HTTP ${res.status}`)
+  try {
+    return (await res.json()) as T
+  } catch {
+    throw new DataError(path, res.status, `${path} is not valid JSON`)
+  }
+}
+
+export interface DashboardData {
+  summary: SummaryBundle | null
+  telemetry: TelemetryDoc | null
+  summaryError: DataError | null
+  telemetryError: DataError | null
+  /** True until the first summary load settles. */
+  loading: boolean
+  /** True while a background refresh is in flight (previous data stays on screen). */
+  refreshing: boolean
+  lastLoadedAt: number | null
+  reload: () => void
+}
+
+function asDataError(path: string, err: unknown): DataError {
+  if (err instanceof DataError) return err
+  return new DataError(path, null, err instanceof Error ? err.message : `Could not load ${path}`)
+}
+
+interface LoadResult {
+  token: number
+  at: number
+  summary: PromiseSettledResult<SummaryBundle>
+  telemetry: PromiseSettledResult<TelemetryDoc>
+}
+
+export function useDashboardData(refreshMs: number = REFRESH_MS): DashboardData {
+  const [summary, setSummary] = useState<SummaryBundle | null>(null)
+  const [telemetry, setTelemetry] = useState<TelemetryDoc | null>(null)
+  const [summaryError, setSummaryError] = useState<DataError | null>(null)
+  const [telemetryError, setTelemetryError] = useState<DataError | null>(null)
+  const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null)
+  // Each reload bumps `token`; `settled` records the last token whose fetch finished.
+  const [token, setToken] = useState(0)
+  const [settled, setSettled] = useState(-1)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const bust = Date.now()
+    void Promise.allSettled([
+      fetchJson<SummaryBundle>('summary.json', bust, controller.signal),
+      fetchJson<TelemetryDoc>('telemetry.json', bust, controller.signal),
+    ]).then(([s, t]): void => {
+      if (controller.signal.aborted) return
+      const result: LoadResult = { token, at: Date.now(), summary: s, telemetry: t }
+      // Keep the previous data on screen when a refresh fails ("refetch keeps the frame").
+      if (result.summary.status === 'fulfilled') {
+        setSummary(result.summary.value)
+        setSummaryError(null)
+      } else {
+        setSummaryError(asDataError('summary.json', result.summary.reason))
+      }
+      if (result.telemetry.status === 'fulfilled') {
+        setTelemetry(result.telemetry.value)
+        setTelemetryError(null)
+      } else {
+        setTelemetryError(asDataError('telemetry.json', result.telemetry.reason))
+      }
+      setLastLoadedAt(result.at)
+      setSettled(result.token)
+    })
+    return () => controller.abort()
+  }, [token])
+
+  useEffect(() => {
+    const id = window.setInterval(() => setToken((t) => t + 1), refreshMs)
+    return () => window.clearInterval(id)
+  }, [refreshMs])
+
+  const reload = useCallback(() => setToken((t) => t + 1), [])
+
+  return {
+    summary,
+    telemetry,
+    summaryError,
+    telemetryError,
+    loading: settled === -1,
+    refreshing: settled !== token,
+    lastLoadedAt,
+    reload,
+  }
+}
+
+// ---------------------------------------------------------------- nation bundles (lazy + cached)
+
+const nationCache = new Map<string, Promise<NationBundle>>()
+
+/** Fetch (once per export version) the drill-down bundle for a nation. */
+export function loadNation(iso2: string, version: string | null): Promise<NationBundle> {
+  const key = `${iso2}@${version ?? ''}`
+  let p = nationCache.get(key)
+  if (!p) {
+    p = fetchJson<NationBundle>(`nations/${iso2}.json`, version)
+    nationCache.set(key, p)
+    // Failed loads must not poison the cache; the next attempt refetches.
+    p.catch(() => nationCache.delete(key))
+  }
+  return p
+}
+
+export function clearNationCache(): void {
+  nationCache.clear()
+}
+
+export interface NationState {
+  bundle: NationBundle | null
+  error: DataError | null
+  loading: boolean
+  retry: () => void
+}
+
+export function useNationBundle(iso2: string | null, version: string | null): NationState {
+  const [state, setState] = useState<{
+    key: string
+    iso2: string | null
+    bundle: NationBundle | null
+    error: DataError | null
+  }>({ key: '', iso2: null, bundle: null, error: null })
+  const [attempt, setAttempt] = useState(0)
+  const key = iso2 ? `${iso2}@${version ?? ''}#${attempt}` : ''
+
+  useEffect(() => {
+    if (!iso2) return
+    let cancelled = false
+    loadNation(iso2, version).then(
+      (bundle) => !cancelled && setState({ key, iso2, bundle, error: null }),
+      (err: unknown) =>
+        !cancelled && setState({ key, iso2, bundle: null, error: asDataError(`nations/${iso2}.json`, err) }),
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [iso2, version, key])
+
+  const retry = useCallback(() => setAttempt((a) => a + 1), [])
+  const current = state.key === key
+  // While a newer export of the same nation loads, keep showing the previous bundle.
+  const keepFrame = !current && state.iso2 === iso2 && state.bundle !== null
+  return {
+    bundle: current || keepFrame ? state.bundle : null,
+    error: current ? state.error : null,
+    loading: Boolean(iso2) && !current,
+    retry,
+  }
+}

@@ -1,0 +1,9 @@
+# Normalize line endings for deterministic JSON diffs
+* text=auto eol=lf
+
+# Generated / machine-written data: collapse in PR diffs, exclude from language stats
+data/** linguist-generated=true
+web/public/data/** linguist-generated=true
+config/targets.json linguist-generated=true
+config/airlines.json linguist-generated=true
+config/reference/** linguist-generated=true

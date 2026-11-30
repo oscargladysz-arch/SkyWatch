@@ -1,0 +1,970 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skywatch.invalid/schemas/nation.schema.json",
+  "title": "SkyWatch NationBundle (web/public/data/nations/{ISO2}.json)",
+  "description": "Mirrors the NationBundle TypeScript interface in ARCHITECTURE.md §9.2. Contains no export timestamps.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "mode",
+    "nation",
+    "cities"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "mode": {
+      "$ref": "#/$defs/Mode"
+    },
+    "nation": {
+      "$ref": "#/$defs/NationSummary"
+    },
+    "cities": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CityDetail"
+      },
+      "minItems": 1
+    }
+  },
+  "$defs": {
+    "Mode": {
+      "type": "string",
+      "enum": [
+        "live",
+        "mock",
+        "demo"
+      ]
+    },
+    "OriginCode": {
+      "type": "string",
+      "enum": [
+        "EWR",
+        "JFK",
+        "PHL",
+        "IAD",
+        "BWI",
+        "DCA"
+      ]
+    },
+    "RouteStatus": {
+      "type": "string",
+      "enum": [
+        "VERIFIED",
+        "WARMING_UP",
+        "NO_DATA"
+      ]
+    },
+    "FareRouteStatus": {
+      "description": "RouteStatus of a route that has a current fare.",
+      "type": "string",
+      "enum": [
+        "VERIFIED",
+        "WARMING_UP"
+      ]
+    },
+    "DealTier": {
+      "type": "string",
+      "enum": [
+        "STEAL",
+        "GREAT_DEAL",
+        "GOOD_DEAL",
+        "TYPICAL",
+        "ABOVE_AVG",
+        "OVERPRICED"
+      ]
+    },
+    "NationCoverage": {
+      "type": "string",
+      "enum": [
+        "LIVE",
+        "WARMING_UP",
+        "NO_DATA"
+      ]
+    },
+    "TripWindow": {
+      "type": "string",
+      "enum": [
+        "strict",
+        "flex"
+      ]
+    },
+    "Date": {
+      "description": "Calendar date YYYY-MM-DD.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "Timestamp": {
+      "description": "ISO-8601 UTC timestamp with second precision, e.g. 2026-11-29T18:00:07Z.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+    },
+    "Color": {
+      "description": "Uppercase #RRGGBB.",
+      "type": "string",
+      "pattern": "^#[0-9A-F]{6}$"
+    },
+    "Iso2": {
+      "type": "string",
+      "pattern": "^[A-Z]{2}$"
+    },
+    "CityCode": {
+      "description": "Travelpayouts city code (unique across the catalog).",
+      "type": "string",
+      "pattern": "^[A-Z0-9]{3}$"
+    },
+    "RouteKey": {
+      "description": "'{ORIGIN}-{CITY}', e.g. JFK-BCN.",
+      "type": "string",
+      "pattern": "^(EWR|JFK|PHL|IAD|BWI|DCA)-[A-Z0-9]{3}$"
+    },
+    "FareSource": {
+      "type": "string",
+      "enum": [
+        "travelpayouts_dates",
+        "travelpayouts_latest",
+        "serpapi_explore",
+        "demo",
+        "mock"
+      ]
+    },
+    "RouteRef": {
+      "description": "RouteRef: a route with a current fare (extends Scores).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "drop_pct",
+        "deal_score",
+        "tier",
+        "color",
+        "provisional_value_score",
+        "provisional_color",
+        "key",
+        "origin",
+        "city",
+        "city_name",
+        "iso2",
+        "nation",
+        "status",
+        "window",
+        "price_usd",
+        "depart_date",
+        "return_date",
+        "nights",
+        "sample_days"
+      ],
+      "properties": {
+        "drop_pct": {
+          "anyOf": [
+            {
+              "type": "number",
+              "description": "1 dp, positive = cheaper than the prior median"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deal_score": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tier": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DealTier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provisional_value_score": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provisional_color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key": {
+          "$ref": "#/$defs/RouteKey"
+        },
+        "origin": {
+          "$ref": "#/$defs/OriginCode"
+        },
+        "city": {
+          "$ref": "#/$defs/CityCode"
+        },
+        "city_name": {
+          "type": "string"
+        },
+        "iso2": {
+          "$ref": "#/$defs/Iso2"
+        },
+        "nation": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/FareRouteStatus"
+        },
+        "window": {
+          "$ref": "#/$defs/TripWindow"
+        },
+        "price_usd": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "depart_date": {
+          "$ref": "#/$defs/Date"
+        },
+        "return_date": {
+          "$ref": "#/$defs/Date"
+        },
+        "nights": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sample_days": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": "VERIFIED"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "drop_pct": {
+            "type": "number"
+          },
+          "deal_score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "tier": {
+            "$ref": "#/$defs/DealTier"
+          },
+          "color": {
+            "$ref": "#/$defs/Color"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "drop_pct": {
+            "type": "null"
+          },
+          "deal_score": {
+            "type": "null"
+          },
+          "tier": {
+            "type": "null"
+          },
+          "color": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "NationSummary": {
+      "description": "NationSummary: identical object in summary.nations[i] and nations/{ISO2}.json.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "iso2",
+        "name",
+        "region",
+        "continent",
+        "centroid",
+        "is_gateway",
+        "gateway_note",
+        "restricted",
+        "restriction_note",
+        "coverage",
+        "city_count",
+        "cities",
+        "routes_total",
+        "routes_with_fares",
+        "routes_verified",
+        "warmup_days",
+        "cheapest",
+        "best_deal",
+        "best_origin"
+      ],
+      "properties": {
+        "iso2": {
+          "$ref": "#/$defs/Iso2"
+        },
+        "name": {
+          "type": "string"
+        },
+        "region": {
+          "type": "string"
+        },
+        "continent": {
+          "type": "string"
+        },
+        "centroid": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "lat",
+            "lon"
+          ],
+          "properties": {
+            "lat": {
+              "type": "number",
+              "minimum": -90,
+              "maximum": 90
+            },
+            "lon": {
+              "type": "number",
+              "minimum": -180,
+              "maximum": 180
+            }
+          }
+        },
+        "is_gateway": {
+          "type": "boolean"
+        },
+        "gateway_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "restricted": {
+          "type": "boolean"
+        },
+        "restriction_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "coverage": {
+          "$ref": "#/$defs/NationCoverage"
+        },
+        "city_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CityCode"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "routes_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "routes_with_fares": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "routes_verified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warmup_days": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cheapest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RouteRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "best_deal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RouteRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "best_origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OriginCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "CityDetail": {
+      "description": "CityDetail: routes are EXACTLY 6, in settings.origins order.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "name",
+        "lat",
+        "lon",
+        "airports",
+        "is_gateway",
+        "gateway_note",
+        "located_in_iso2",
+        "status",
+        "best",
+        "routes"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/CityCode"
+        },
+        "name": {
+          "type": "string"
+        },
+        "lat": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "lon": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "airports": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "is_gateway": {
+          "type": "boolean"
+        },
+        "gateway_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "located_in_iso2": {
+          "$ref": "#/$defs/Iso2"
+        },
+        "status": {
+          "$ref": "#/$defs/RouteStatus"
+        },
+        "best": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RouteRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RouteDetail"
+          },
+          "minItems": 6,
+          "maxItems": 6
+        }
+      }
+    },
+    "RouteDetail": {
+      "description": "RouteDetail (extends Scores). NO_DATA <=> no current fare; provisional scores exist iff a fare exists.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "drop_pct",
+        "deal_score",
+        "tier",
+        "color",
+        "provisional_value_score",
+        "provisional_color",
+        "key",
+        "origin",
+        "city",
+        "status",
+        "fare",
+        "baseline",
+        "sample_days",
+        "required_days",
+        "is_best",
+        "sparkline"
+      ],
+      "properties": {
+        "drop_pct": {
+          "anyOf": [
+            {
+              "type": "number",
+              "description": "1 dp, positive = cheaper than the prior median"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deal_score": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tier": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DealTier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provisional_value_score": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provisional_color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key": {
+          "$ref": "#/$defs/RouteKey"
+        },
+        "origin": {
+          "$ref": "#/$defs/OriginCode"
+        },
+        "city": {
+          "$ref": "#/$defs/CityCode"
+        },
+        "status": {
+          "$ref": "#/$defs/RouteStatus"
+        },
+        "fare": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FareView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BaselineStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sample_days": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "required_days": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "is_best": {
+          "type": "boolean"
+        },
+        "sparkline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sparkline"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "VERIFIED"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "drop_pct": {
+                "type": "number"
+              },
+              "deal_score": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "tier": {
+                "$ref": "#/$defs/DealTier"
+              },
+              "color": {
+                "$ref": "#/$defs/Color"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "drop_pct": {
+                "type": "null"
+              },
+              "deal_score": {
+                "type": "null"
+              },
+              "tier": {
+                "type": "null"
+              },
+              "color": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "NO_DATA"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "fare": {
+                "type": "null"
+              },
+              "provisional_value_score": {
+                "type": "null"
+              },
+              "provisional_color": {
+                "type": "null"
+              },
+              "is_best": {
+                "const": false
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "fare": {
+                "$ref": "#/$defs/FareView"
+              },
+              "provisional_value_score": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "provisional_color": {
+                "$ref": "#/$defs/Color"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "BaselineStats": {
+      "description": "Prior-day stats (date < run day): median/p25 1 dp, min/max int USD.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "median",
+        "p25",
+        "min",
+        "max",
+        "sample_days"
+      ],
+      "properties": {
+        "median": {
+          "type": "number",
+          "minimum": 0
+        },
+        "p25": {
+          "type": "number",
+          "minimum": 0
+        },
+        "min": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sample_days": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "Sparkline": {
+      "description": "Daily lowest prices for consecutive UTC days from start through the run day; leading nulls trimmed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "values"
+      ],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/Date"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "type": "integer",
+              "minimum": 1
+            }
+          ]
+        }
+      }
+    },
+    "FareView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "price_usd",
+        "depart_date",
+        "return_date",
+        "nights",
+        "window",
+        "weekday_match",
+        "airline",
+        "airline_name",
+        "stops",
+        "duration_minutes",
+        "dest_airport",
+        "source",
+        "found_at",
+        "observed_at",
+        "google_flights_link",
+        "aviasales_link"
+      ],
+      "properties": {
+        "price_usd": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "depart_date": {
+          "$ref": "#/$defs/Date"
+        },
+        "return_date": {
+          "$ref": "#/$defs/Date"
+        },
+        "nights": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "window": {
+          "$ref": "#/$defs/TripWindow"
+        },
+        "weekday_match": {
+          "type": "boolean"
+        },
+        "airline": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "airline_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stops": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "duration_minutes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dest_airport": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/FareSource"
+        },
+        "found_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "google_flights_link": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "aviasales_link": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^https?://"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

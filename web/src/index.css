@@ -1,0 +1,244 @@
+@import 'tailwindcss';
+
+/*
+ * SkyWatch tokens. Base surfaces are fixed by the brief; data colors come from
+ * ARCHITECTURE.md §7.4 and are only ever used for deal quality / warming / no-data.
+ * Magenta is the selection color, after the cockpit navigation-display convention
+ * of drawing the active route in magenta.
+ */
+@theme {
+  --font-sans: 'B612', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+
+  --color-obsidian: #060a12;
+  --color-panel: #0d1422;
+  --color-raised: #111b2d;
+  --color-line: #1e293b;
+  --color-line-strong: #2b3953;
+  --color-ink: #e2e8f0;
+  --color-ink-2: #94a3b8;
+  --color-ink-3: #7a8aa3;
+  --color-select: #e879f9;
+  --color-warm: #22d3ee;
+  --color-nodata: #475569;
+  --color-ok: #4ade80;
+  --color-caution: #fbbf24;
+  --color-alert: #ef4444;
+
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html,
+  body {
+    background: var(--color-obsidian);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    /* Data text must never render code ligatures (JetBrains Mono ships them via calt). */
+    font-variant-ligatures: none;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    min-height: 100dvh;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-select) 35%, transparent);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-select);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+
+  input[type='range'] {
+    accent-color: var(--color-select);
+  }
+
+  /* Quiet, instrument-like scrollbars. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+}
+
+@layer components {
+  /* Glass panel: translucent over the globe, solid enough over the page plane. */
+  .glass {
+    background: color-mix(in srgb, var(--color-panel) 82%, transparent);
+    backdrop-filter: blur(14px) saturate(1.15);
+    -webkit-backdrop-filter: blur(14px) saturate(1.15);
+    border: 1px solid var(--color-line);
+  }
+
+  .num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-variant-ligatures: none;
+    letter-spacing: -0.01em;
+  }
+
+  /* Flight-strip: origin designator block + two data lines. */
+  .strip {
+    display: grid;
+    grid-template-columns: 3.25rem minmax(0, 1fr);
+  }
+
+  /* Rows offscreen in long lists skip layout and paint (167-nation directory). */
+  .cv-auto {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 3.75rem;
+  }
+
+  /* Nation drill-down: the airport strips respond to the panel width, not the viewport. */
+  .nation-container {
+    container: nation / inline-size;
+  }
+
+  /* One airport = one flight strip: designator block + two (narrow: three) data lines. */
+  .ap-row {
+    display: grid;
+    grid-template-columns: 3.25rem 4.25rem minmax(0, 1fr) auto;
+    grid-template-areas:
+      'o p d b'
+      'o t t t'
+      'o c c s';
+    column-gap: 0.75rem;
+    row-gap: 0.125rem;
+    align-items: center;
+  }
+  .ap-o {
+    grid-area: o;
+    align-self: stretch;
+  }
+  .ap-p {
+    grid-area: p;
+  }
+  .ap-d {
+    grid-area: d;
+  }
+  .ap-t {
+    grid-area: t;
+  }
+  .ap-c {
+    grid-area: c;
+  }
+  .ap-s {
+    grid-area: s;
+    justify-self: end;
+  }
+  .ap-b {
+    grid-area: b;
+    justify-self: end;
+  }
+  .book-long {
+    display: none;
+  }
+
+  @container nation (min-width: 34rem) {
+    .ap-row {
+      grid-template-columns: 3.25rem 4.25rem minmax(0, 1fr) 6.25rem auto;
+      grid-template-areas:
+        'o p d s b'
+        'o t t c c';
+    }
+    .ap-c {
+      justify-self: end;
+      text-align: right;
+    }
+  }
+
+  @container nation (min-width: 44rem) {
+    .book-long {
+      display: inline;
+    }
+  }
+}
+
+/* react-globe.gl tooltip (float-tooltip), restyled as a glass readout. */
+.float-tooltip-kap {
+  background: color-mix(in srgb, var(--color-panel) 92%, transparent) !important;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 6px !important;
+  padding: 0.5rem 0.625rem !important;
+  font: 0.75rem/1.4 var(--font-sans) !important;
+  color: var(--color-ink) !important;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+  max-width: 18rem !important;
+  z-index: 30;
+}
+
+.float-tooltip-kap .tt-row {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.float-tooltip-kap .tt-route {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--color-ink);
+}
+.float-tooltip-kap .tt-sub {
+  color: var(--color-ink-2);
+}
+.float-tooltip-kap .tt-price {
+  font-family: var(--font-mono);
+  font-size: 1rem;
+  font-weight: 700;
+}
+.float-tooltip-kap .tt-key {
+  display: inline-block;
+  width: 0.75rem;
+  height: 2px;
+  border-radius: 1px;
+}
+.float-tooltip-kap .tt-mono {
+  font-family: var(--font-mono);
+}
+
+@keyframes beacon-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 0%, transparent);
+  }
+}
+
+.beacon-live {
+  animation: beacon-pulse 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .glass {
+    border: 1px solid CanvasText;
+  }
+}
+
+/* Native radio inputs are visually hidden; their pill shows keyboard focus. */
+.radio-pill:has(input:focus-visible) {
+  outline: 2px solid var(--color-select);
+  outline-offset: 2px;
+}

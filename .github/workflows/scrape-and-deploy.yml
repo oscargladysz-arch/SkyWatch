@@ -1,0 +1,173 @@
+# SkyWatch: scrape fares every 6 h, commit state + bundles, build the dashboard, deploy to GitHub Pages.
+# Contract: ARCHITECTURE.md §12. Setup steps: SETUP.md.
+name: Scrape & Deploy
+
+on:
+  schedule:
+    # Every 6 hours (UTC). GitHub may start scheduled runs late under load, and it disables
+    # schedules after 60 days without repository activity (see SETUP.md).
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run: fetch + score only. Writes no state, sends no alerts, skips the commit.'
+        type: boolean
+        default: false
+      send_alerts:
+        description: 'Send Telegram / email alerts for new deals'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write   # commit data/ and web/public/data/
+  pages: write      # deploy to GitHub Pages
+  id-token: write   # OIDC token required by actions/deploy-pages
+
+concurrency:
+  group: skywatch-scrape
+  cancel-in-progress: false   # queue overlapping runs; never kill one mid-commit
+
+jobs:
+  scrape:
+    name: Scrape, commit & build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      scrape_outcome: ${{ steps.scrape.outcome }}
+      pages_artifact_id: ${{ steps.pages.outputs.artifact_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+
+      # Missing secrets resolve to empty strings; the pipeline treats them as "not configured",
+      # logs that clearly and still exits 0 (health ERROR without TRAVELPAYOUTS_TOKEN).
+      # A crash exits 1; the steps below then redeploy the previous data and fail the job.
+      - name: Scrape, score & export
+        id: scrape
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          TRAVELPAYOUTS_TOKEN: ${{ secrets.TRAVELPAYOUTS_TOKEN }}
+          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          RESEND_FROM: ${{ secrets.RESEND_FROM }}
+          ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+          DASHBOARD_URL_OVERRIDE: ${{ vars.SKYWATCH_DASHBOARD_URL }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SEND_ALERTS: ${{ inputs.send_alerts }}
+        run: |
+          # SKYWATCH_DASHBOARD_URL=https://<owner lowercased>.github.io/<repo>/ (alert deep links).
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          if [ -n "${DASHBOARD_URL_OVERRIDE}" ]; then
+            SKYWATCH_DASHBOARD_URL="${DASHBOARD_URL_OVERRIDE}"
+          elif [ "${repo,,}" = "${owner}.github.io" ]; then
+            SKYWATCH_DASHBOARD_URL="https://${owner}.github.io/"
+          else
+            SKYWATCH_DASHBOARD_URL="https://${owner}.github.io/${repo}/"
+          fi
+          export SKYWATCH_DASHBOARD_URL
+          echo "Dashboard URL: ${SKYWATCH_DASHBOARD_URL}"
+
+          args=()
+          if [ "${DRY_RUN}" = "true" ]; then args+=(--dry-run); fi
+          # Scheduled runs have no inputs: SEND_ALERTS is empty there, so alerts stay on.
+          if [ "${SEND_ALERTS}" = "false" ]; then args+=(--no-alerts); fi
+          python -m skywatch.run "${args[@]}"
+
+      - name: Commit data/ + web/public/data/
+        if: steps.scrape.outcome == 'success' && inputs.dry_run != true && github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # data/demo/ and data/cache/ are .gitignored, so they are never staged.
+          git add -A -- data web/public/data
+          if git diff --cached --quiet; then
+            echo "No data changes to commit."
+            exit 0
+          fi
+          git commit --quiet -m "data: scrape $(date -u +'%Y-%m-%dT%H:%MZ') [skip ci]"
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase --quiet origin main && git push --quiet origin HEAD:main; then
+              echo "Pushed the data commit (attempt ${attempt})."
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            echo "Push failed (attempt ${attempt}); retrying in $((attempt * 10)) s..."
+            sleep $((attempt * 10))
+          done
+          echo "::error::Could not push the data commit after 5 attempts."
+          exit 1
+
+      - name: Restore the previous data after a failed scrape
+        if: steps.scrape.outcome == 'failure'
+        run: |
+          echo "::warning::The scrape failed; redeploying the previously committed data."
+          git checkout -- data web/public/data 2>/dev/null || true
+          git clean -fdq -- data web/public/data || true
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v7
+        with:
+          # Node 24 LTS, not 20: Node 20 reached end-of-life in April 2026 (GitHub removed it from
+          # Actions runners in Sept 2026), and Vitest 5 / jsdom 31 require Node >= 22.
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build dashboard
+        working-directory: web
+        run: npm run build
+
+      # Requested pair was upload-pages-artifact@v3 + deploy-pages@v4. Both depend on the Node 20
+      # runtime GitHub removed on 2026-09-23 (deploy-pages@v4 declares node20; upload-pages-artifact@v3
+      # wraps upload-artifact@v4). The current majors (v5 + v5) run on Node 24.
+      - name: Upload Pages artifact
+        id: pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/dist
+
+      - name: Fail the job if the scrape failed
+        if: steps.scrape.outcome == 'failure'
+        run: |
+          echo "::error::The scrape step failed (see its log). The previous data is being redeployed."
+          exit 1
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: scrape
+    # Runs even when the scrape job failed (it redeploys the previous data), as long as a site was built.
+    if: ${{ !cancelled() && needs.scrape.outputs.pages_artifact_id != '' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v5

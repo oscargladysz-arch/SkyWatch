@@ -1,0 +1,749 @@
+{
+ "airports": {
+  "BWI": {
+   "avg_latency_ms": 300,
+   "errors": 1,
+   "p95_latency_ms": 700,
+   "requests": 63,
+   "routes_tracked": 336,
+   "routes_verified": 150,
+   "routes_with_fares": 200,
+   "status": "HEALTHY"
+  },
+  "DCA": {
+   "avg_latency_ms": 300,
+   "errors": 1,
+   "p95_latency_ms": 700,
+   "requests": 63,
+   "routes_tracked": 336,
+   "routes_verified": 150,
+   "routes_with_fares": 200,
+   "status": "HEALTHY"
+  },
+  "EWR": {
+   "avg_latency_ms": 300,
+   "errors": 1,
+   "p95_latency_ms": 700,
+   "requests": 63,
+   "routes_tracked": 336,
+   "routes_verified": 150,
+   "routes_with_fares": 200,
+   "status": "HEALTHY"
+  },
+  "IAD": {
+   "avg_latency_ms": 300,
+   "errors": 1,
+   "p95_latency_ms": 700,
+   "requests": 63,
+   "routes_tracked": 336,
+   "routes_verified": 150,
+   "routes_with_fares": 200,
+   "status": "HEALTHY"
+  },
+  "JFK": {
+   "avg_latency_ms": 300,
+   "errors": 1,
+   "p95_latency_ms": 700,
+   "requests": 63,
+   "routes_tracked": 336,
+   "routes_verified": 150,
+   "routes_with_fares": 200,
+   "status": "HEALTHY"
+  },
+  "PHL": {
+   "avg_latency_ms": 300,
+   "errors": 1,
+   "p95_latency_ms": 700,
+   "requests": 63,
+   "routes_tracked": 336,
+   "routes_verified": 150,
+   "routes_with_fares": 200,
+   "status": "HEALTHY"
+  }
+ },
+ "baseline_maturity_pct": 75.0,
+ "coverage": {
+  "cities_total": 336,
+  "gateway_mapped": 4,
+  "live": 120,
+  "nations_total": 167,
+  "no_data": 17,
+  "routes_total": 2016,
+  "routes_verified": 900,
+  "routes_warming": 300,
+  "routes_with_fares": 1200,
+  "warming_up": 30
+ },
+ "current": {
+  "alerts_sent": 2,
+  "baseline_maturity_pct": 75.0,
+  "by_origin": {
+   "BWI": {
+    "fares_found": 210,
+    "latency_ms": {
+     "avg": 300,
+     "max": 1500,
+     "n": 63,
+     "p50": 280,
+     "p95": 700
+    },
+    "requests": {
+     "errors": 1,
+     "http_429": 0,
+     "ok": 62,
+     "retries": 1,
+     "total": 63
+    }
+   },
+   "DCA": {
+    "fares_found": 210,
+    "latency_ms": {
+     "avg": 300,
+     "max": 1500,
+     "n": 63,
+     "p50": 280,
+     "p95": 700
+    },
+    "requests": {
+     "errors": 1,
+     "http_429": 0,
+     "ok": 62,
+     "retries": 1,
+     "total": 63
+    }
+   },
+   "EWR": {
+    "fares_found": 210,
+    "latency_ms": {
+     "avg": 300,
+     "max": 1500,
+     "n": 63,
+     "p50": 280,
+     "p95": 700
+    },
+    "requests": {
+     "errors": 1,
+     "http_429": 0,
+     "ok": 62,
+     "retries": 1,
+     "total": 63
+    }
+   },
+   "IAD": {
+    "fares_found": 210,
+    "latency_ms": {
+     "avg": 300,
+     "max": 1500,
+     "n": 63,
+     "p50": 280,
+     "p95": 700
+    },
+    "requests": {
+     "errors": 1,
+     "http_429": 0,
+     "ok": 62,
+     "retries": 1,
+     "total": 63
+    }
+   },
+   "JFK": {
+    "fares_found": 210,
+    "latency_ms": {
+     "avg": 300,
+     "max": 1500,
+     "n": 63,
+     "p50": 280,
+     "p95": 700
+    },
+    "requests": {
+     "errors": 1,
+     "http_429": 0,
+     "ok": 62,
+     "retries": 1,
+     "total": 63
+    }
+   },
+   "PHL": {
+    "fares_found": 210,
+    "latency_ms": {
+     "avg": 300,
+     "max": 1500,
+     "n": 63,
+     "p50": 280,
+     "p95": 700
+    },
+    "requests": {
+     "errors": 1,
+     "http_429": 0,
+     "ok": 62,
+     "retries": 1,
+     "total": 63
+    }
+   }
+  },
+  "by_provider": {
+   "serpapi": {
+    "latency_ms": {
+     "avg": 2500,
+     "max": 2600,
+     "n": 2,
+     "p50": 2400,
+     "p95": 2600
+    },
+    "requests": {
+     "errors": 0,
+     "http_429": 0,
+     "ok": 2,
+     "retries": 0,
+     "total": 2
+    },
+    "status": "ok"
+   },
+   "travelpayouts": {
+    "latency_ms": {
+     "avg": 300,
+     "max": 2100,
+     "n": 378,
+     "p50": 280,
+     "p95": 760
+    },
+    "requests": {
+     "errors": 6,
+     "http_429": 2,
+     "ok": 372,
+     "retries": 9,
+     "total": 378
+    },
+    "status": "ok"
+   }
+  },
+  "coverage": {
+   "cities_total": 336,
+   "gateway_mapped": 4,
+   "live": 120,
+   "nations_total": 167,
+   "no_data": 17,
+   "routes_total": 2016,
+   "routes_verified": 900,
+   "routes_warming": 300,
+   "routes_with_fares": 1200,
+   "warming_up": 30
+  },
+  "deals_found": 3,
+  "duration_s": 212.4,
+  "fares_found": 1960,
+  "finished_at": "2026-11-29T06:03:36Z",
+  "latency_ms": {
+   "avg": 312,
+   "max": 2100,
+   "n": 380,
+   "p50": 280,
+   "p95": 790
+  },
+  "mode": "live",
+  "notes": [
+   "rate limiter halved to 60 rpm"
+  ],
+  "reasons": [
+   "2 HTTP 429 responses"
+  ],
+  "requests": {
+   "errors": 6,
+   "http_429": 2,
+   "ok": 374,
+   "retries": 9,
+   "total": 380
+  },
+  "routes_updated": 1100,
+  "run_id": "2026-11-29T06:00:04Z",
+  "stages": {
+   "bulk": {
+    "fares": 1800,
+    "requests": 24
+   },
+   "gapfill": {
+    "budget_exhausted": false,
+    "requests": 354,
+    "routes_checked": 354,
+    "routes_found": 120,
+    "routes_pending": 400
+   },
+   "serpapi": {
+    "fares": 40,
+    "requests": 2
+   }
+  },
+  "started_at": "2026-11-29T06:00:04Z",
+  "status": "DEGRADED",
+  "success_pct": 98.4
+ },
+ "generated_at": "2026-11-29T06:03:36Z",
+ "health": {
+  "reasons": [
+   "2 HTTP 429 responses"
+  ],
+  "status": "DEGRADED"
+ },
+ "mode": "live",
+ "providers": {
+  "serpapi": {
+   "last_error": null,
+   "last_ok_at": "2026-11-29T06:02:00Z",
+   "latency_ms": {
+    "avg": 2500,
+    "max": 2600,
+    "n": 2,
+    "p50": 2400,
+    "p95": 2600
+   },
+   "quota": {
+    "daily_cap": 6,
+    "day": "2026-11-29",
+    "month": "2026-11",
+    "monthly_cap": 180,
+    "next_origin_index": 4,
+    "provider_monthly_limit": 250,
+    "used_this_month": 120,
+    "used_today": 4
+   },
+   "requests": {
+    "errors": 0,
+    "http_429": 0,
+    "ok": 2,
+    "retries": 0,
+    "total": 2
+   },
+   "status": "ok"
+  },
+  "travelpayouts": {
+   "last_error": null,
+   "last_ok_at": "2026-11-29T06:03:36Z",
+   "latency_ms": {
+    "avg": 300,
+    "max": 2100,
+    "n": 378,
+    "p50": 280,
+    "p95": 760
+   },
+   "requests": {
+    "errors": 6,
+    "http_429": 2,
+    "ok": 372,
+    "retries": 9,
+    "total": 378
+   },
+   "status": "ok"
+  }
+ },
+ "runs": [
+  {
+   "alerts_sent": 2,
+   "baseline_maturity_pct": 75.0,
+   "by_origin": {
+    "BWI": {
+     "fares_found": 210,
+     "latency_ms": {
+      "avg": 300,
+      "max": 1500,
+      "n": 63,
+      "p50": 280,
+      "p95": 700
+     },
+     "requests": {
+      "errors": 1,
+      "http_429": 0,
+      "ok": 62,
+      "retries": 1,
+      "total": 63
+     }
+    },
+    "DCA": {
+     "fares_found": 210,
+     "latency_ms": {
+      "avg": 300,
+      "max": 1500,
+      "n": 63,
+      "p50": 280,
+      "p95": 700
+     },
+     "requests": {
+      "errors": 1,
+      "http_429": 0,
+      "ok": 62,
+      "retries": 1,
+      "total": 63
+     }
+    },
+    "EWR": {
+     "fares_found": 210,
+     "latency_ms": {
+      "avg": 300,
+      "max": 1500,
+      "n": 63,
+      "p50": 280,
+      "p95": 700
+     },
+     "requests": {
+      "errors": 1,
+      "http_429": 0,
+      "ok": 62,
+      "retries": 1,
+      "total": 63
+     }
+    },
+    "IAD": {
+     "fares_found": 210,
+     "latency_ms": {
+      "avg": 300,
+      "max": 1500,
+      "n": 63,
+      "p50": 280,
+      "p95": 700
+     },
+     "requests": {
+      "errors": 1,
+      "http_429": 0,
+      "ok": 62,
+      "retries": 1,
+      "total": 63
+     }
+    },
+    "JFK": {
+     "fares_found": 210,
+     "latency_ms": {
+      "avg": 300,
+      "max": 1500,
+      "n": 63,
+      "p50": 280,
+      "p95": 700
+     },
+     "requests": {
+      "errors": 1,
+      "http_429": 0,
+      "ok": 62,
+      "retries": 1,
+      "total": 63
+     }
+    },
+    "PHL": {
+     "fares_found": 210,
+     "latency_ms": {
+      "avg": 300,
+      "max": 1500,
+      "n": 63,
+      "p50": 280,
+      "p95": 700
+     },
+     "requests": {
+      "errors": 1,
+      "http_429": 0,
+      "ok": 62,
+      "retries": 1,
+      "total": 63
+     }
+    }
+   },
+   "by_provider": {
+    "serpapi": {
+     "latency_ms": {
+      "avg": 2500,
+      "max": 2600,
+      "n": 2,
+      "p50": 2400,
+      "p95": 2600
+     },
+     "requests": {
+      "errors": 0,
+      "http_429": 0,
+      "ok": 2,
+      "retries": 0,
+      "total": 2
+     },
+     "status": "ok"
+    },
+    "travelpayouts": {
+     "latency_ms": {
+      "avg": 300,
+      "max": 2100,
+      "n": 378,
+      "p50": 280,
+      "p95": 760
+     },
+     "requests": {
+      "errors": 6,
+      "http_429": 2,
+      "ok": 372,
+      "retries": 9,
+      "total": 378
+     },
+     "status": "ok"
+    }
+   },
+   "coverage": {
+    "cities_total": 336,
+    "gateway_mapped": 4,
+    "live": 120,
+    "nations_total": 167,
+    "no_data": 17,
+    "routes_total": 2016,
+    "routes_verified": 900,
+    "routes_warming": 300,
+    "routes_with_fares": 1200,
+    "warming_up": 30
+   },
+   "deals_found": 3,
+   "duration_s": 212.4,
+   "fares_found": 1960,
+   "finished_at": "2026-11-29T00:03:37Z",
+   "latency_ms": {
+    "avg": 312,
+    "max": 2100,
+    "n": 380,
+    "p50": 280,
+    "p95": 790
+   },
+   "mode": "live",
+   "notes": [],
+   "reasons": [],
+   "requests": {
+    "errors": 6,
+    "http_429": 2,
+    "ok": 374,
+    "retries": 9,
+    "total": 380
+   },
+   "routes_updated": 1100,
+   "run_id": "2026-11-29T00:00:05Z",
+   "stages": {
+    "bulk": {
+     "fares": 1800,
+     "requests": 24
+    },
+    "gapfill": {
+     "budget_exhausted": false,
+     "requests": 354,
+     "routes_checked": 354,
+     "routes_found": 120,
+     "routes_pending": 400
+    },
+    "serpapi": {
+     "fares": 40,
+     "requests": 2
+    }
+   },
+   "started_at": "2026-11-29T00:00:05Z",
+   "status": "HEALTHY",
+   "success_pct": 98.4
+  },
+  {
+   "alerts_sent": 2,
+   "baseline_maturity_pct": 75.0,
+   "by_origin": {
+    "BWI": {
+     "fares_found": 210,
+     "latency_ms": {
+      "avg": 300,
+      "max": 1500,
+      "n": 63,
+      "p50": 280,
+      "p95": 700
+     },
+     "requests": {
+      "errors": 1,
+      "http_429": 0,
+      "ok": 62,
+      "retries": 1,
+      "total": 63
+     }
+    },
+    "DCA": {
+     "fares_found": 210,
+     "latency_ms": {
+      "avg": 300,
+      "max": 1500,
+      "n": 63,
+      "p50": 280,
+      "p95": 700
+     },
+     "requests": {
+      "errors": 1,
+      "http_429": 0,
+      "ok": 62,
+      "retries": 1,
+      "total": 63
+     }
+    },
+    "EWR": {
+     "fares_found": 210,
+     "latency_ms": {
+      "avg": 300,
+      "max": 1500,
+      "n": 63,
+      "p50": 280,
+      "p95": 700
+     },
+     "requests": {
+      "errors": 1,
+      "http_429": 0,
+      "ok": 62,
+      "retries": 1,
+      "total": 63
+     }
+    },
+    "IAD": {
+     "fares_found": 210,
+     "latency_ms": {
+      "avg": 300,
+      "max": 1500,
+      "n": 63,
+      "p50": 280,
+      "p95": 700
+     },
+     "requests": {
+      "errors": 1,
+      "http_429": 0,
+      "ok": 62,
+      "retries": 1,
+      "total": 63
+     }
+    },
+    "JFK": {
+     "fares_found": 210,
+     "latency_ms": {
+      "avg": 300,
+      "max": 1500,
+      "n": 63,
+      "p50": 280,
+      "p95": 700
+     },
+     "requests": {
+      "errors": 1,
+      "http_429": 0,
+      "ok": 62,
+      "retries": 1,
+      "total": 63
+     }
+    },
+    "PHL": {
+     "fares_found": 210,
+     "latency_ms": {
+      "avg": 300,
+      "max": 1500,
+      "n": 63,
+      "p50": 280,
+      "p95": 700
+     },
+     "requests": {
+      "errors": 1,
+      "http_429": 0,
+      "ok": 62,
+      "retries": 1,
+      "total": 63
+     }
+    }
+   },
+   "by_provider": {
+    "serpapi": {
+     "latency_ms": {
+      "avg": 2500,
+      "max": 2600,
+      "n": 2,
+      "p50": 2400,
+      "p95": 2600
+     },
+     "requests": {
+      "errors": 0,
+      "http_429": 0,
+      "ok": 2,
+      "retries": 0,
+      "total": 2
+     },
+     "status": "ok"
+    },
+    "travelpayouts": {
+     "latency_ms": {
+      "avg": 300,
+      "max": 2100,
+      "n": 378,
+      "p50": 280,
+      "p95": 760
+     },
+     "requests": {
+      "errors": 6,
+      "http_429": 2,
+      "ok": 372,
+      "retries": 9,
+      "total": 378
+     },
+     "status": "ok"
+    }
+   },
+   "coverage": {
+    "cities_total": 336,
+    "gateway_mapped": 4,
+    "live": 120,
+    "nations_total": 167,
+    "no_data": 17,
+    "routes_total": 2016,
+    "routes_verified": 900,
+    "routes_warming": 300,
+    "routes_with_fares": 1200,
+    "warming_up": 30
+   },
+   "deals_found": 3,
+   "duration_s": 212.4,
+   "fares_found": 1960,
+   "finished_at": "2026-11-29T06:03:36Z",
+   "latency_ms": {
+    "avg": 312,
+    "max": 2100,
+    "n": 380,
+    "p50": 280,
+    "p95": 790
+   },
+   "mode": "live",
+   "notes": [
+    "rate limiter halved to 60 rpm"
+   ],
+   "reasons": [
+    "2 HTTP 429 responses"
+   ],
+   "requests": {
+    "errors": 6,
+    "http_429": 2,
+    "ok": 374,
+    "retries": 9,
+    "total": 380
+   },
+   "routes_updated": 1100,
+   "run_id": "2026-11-29T06:00:04Z",
+   "stages": {
+    "bulk": {
+     "fares": 1800,
+     "requests": 24
+    },
+    "gapfill": {
+     "budget_exhausted": false,
+     "requests": 354,
+     "routes_checked": 354,
+     "routes_found": 120,
+     "routes_pending": 400
+    },
+    "serpapi": {
+     "fares": 40,
+     "requests": 2
+    }
+   },
+   "started_at": "2026-11-29T06:00:04Z",
+   "status": "DEGRADED",
+   "success_pct": 98.4
+  }
+ ],
+ "schedule": {
+  "cadence_hours": 6,
+  "cron": "0 */6 * * *",
+  "last_run_at": "2026-11-29T06:00:04Z",
+  "next_run_at": "2026-11-29T12:00:00Z"
+ },
+ "schema_version": 1
+}

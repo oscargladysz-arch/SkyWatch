@@ -1,0 +1,12 @@
+{
+"origins":[
+{"iata":"EWR","lat":40.6895,"lon":-74.1745,"metro":"NYC","name":"Newark Liberty International Airport","short_name":"Newark","tz":"America/New_York"},
+{"iata":"JFK","lat":40.6413,"lon":-73.7781,"metro":"NYC","name":"John F. Kennedy International Airport","short_name":"New York JFK","tz":"America/New_York"},
+{"iata":"PHL","lat":39.8744,"lon":-75.2424,"metro":"PHL","name":"Philadelphia International Airport","short_name":"Philadelphia","tz":"America/New_York"},
+{"iata":"IAD","lat":38.9531,"lon":-77.4565,"metro":"WAS","name":"Washington Dulles International Airport","short_name":"Washington Dulles","tz":"America/New_York"},
+{"iata":"BWI","lat":39.1774,"lon":-76.6684,"metro":"BWI","name":"Baltimore/Washington International Thurgood Marshall Airport","short_name":"Baltimore BWI","tz":"America/New_York"},
+{"iata":"DCA","lat":38.8512,"lon":-77.0402,"metro":"WAS","name":"Ronald Reagan Washington National Airport","short_name":"Washington National","tz":"America/New_York"}
+],
+"schema_version":1,
+"source":"SkyWatch spec v1. FROZEN: exact coordinates from the spec. 'metro' = Travelpayouts city code (BWI is its own city in Travelpayouts reference data, verified 2026-11-29)."
+}

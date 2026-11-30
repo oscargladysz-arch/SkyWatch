@@ -1,0 +1,98 @@
+# SkyWatch settings: the single source of truth for every tunable.
+# Loaded by skywatch/config.py. Secrets never live here; they come from env vars (see ARCHITECTURE.md §3).
+schema_version: 1
+
+# Monitored home airports. Order = canonical display order everywhere (bundles, UI, tables).
+origins: [EWR, JFK, PHL, IAD, BWI, DCA]
+
+search:
+  currency: usd
+  market: us
+  trip_class: 0              # 0 = economy
+  one_way: false             # round-trip only
+  direct: false              # connections allowed
+  max_stops: null            # null = no stop limit
+  blocked_carriers: []       # IATA airline codes to reject; empty = all airlines allowed
+  horizon_days: 365          # rolling date horizon (departures within the next 12 months)
+  min_lead_days: 1           # ignore departures before tomorrow (UTC)
+  nights_min: 3              # strict "long weekend" window: 3-5 nights
+  nights_max: 5
+  preferred_depart_weekdays: [THU, FRI]
+  preferred_return_weekdays: [SUN, MON, TUE]
+  enforce_weekday_pattern: false   # true => strict window ALSO requires the weekday pattern
+  flex:
+    enabled: true            # keep 6-7 night fares as secondary "flex_weekend" snapshots
+    nights_min: 6
+    nights_max: 7
+
+travelpayouts:
+  base_url: https://api.travelpayouts.com
+  concurrency: 4             # asyncio semaphore size
+  requests_per_minute: 120   # client-side rate limiter (adaptive: halves after a 429)
+  timeout_seconds: 20
+  max_retries: 4             # on 429 / 5xx / network errors
+  backoff_base_seconds: 1.0  # exponential: base * 2^attempt + jitter, honours Retry-After
+  backoff_max_seconds: 30
+  bulk:                      # Stage 1: bulk origin discovery sweep
+    endpoints: [prices_for_dates, get_latest_prices]
+    limit: 1000
+    max_pages: 2
+  gapfill:                   # Stage 2: targeted per-route gap fill (rotating)
+    enabled: true
+    limit: 30
+    max_requests_per_run: 360
+    time_budget_seconds: 240
+    miss_backoff_hours: [6, 12, 24, 48, 72]   # recheck interval after 1,2,3,4,5+ consecutive empty results
+
+serpapi:
+  enabled: true              # still requires SERPAPI_KEY; without it status = not_configured
+  base_url: https://serpapi.com/search.json
+  origins_per_run: 2
+  daily_cap: 6
+  monthly_cap: 180           # hard guard, safely below the provider's free tier
+  provider_monthly_limit: 250
+  timeout_seconds: 60
+  params:
+    engine: google_travel_explore
+    type: 1                  # round trip
+    travel_duration: 1       # weekend
+    month: 0                 # next 6 months
+    currency: USD
+    gl: us
+    hl: en
+
+history:
+  window_days: 180           # rolling daily-lowest series cap
+  min_baseline_days: 7       # warmup gate: route becomes VERIFIED at >= 7 prior distinct days
+  sparkline_days: 60
+
+snapshots:
+  ttl_hours: 72              # carried-forward fares expire after this age, or once departure has passed
+
+scoring:
+  clamp_pct: 40              # deal_score 100 at >= +40% drop, 0 at <= -40%
+
+alerts:
+  enabled: true
+  min_drop_pct: 20           # VERIFIED strict long-weekend fare >= 20% below its median
+  require_verified: true
+  include_flex: false        # flex (6-7 night) fares never alert unless true
+  cooldown_hours: 72
+  rearm_drop_pct: 5          # re-alert inside the cooldown only if >= 5% cheaper than the last alert
+  cooldown_scope: route      # route | route_dates
+  telegram_max_cards: 5      # more deals than this => top N cards + 1 digest message
+  ledger_retention_days: 30
+
+dashboard:
+  url: null                  # env SKYWATCH_DASHBOARD_URL overrides (CI sets https://<owner>.github.io/<repo>/)
+
+schedule:
+  cron: "0 */6 * * *"
+  cadence_hours: 6
+
+telemetry:
+  max_runs: 60
+
+health:
+  degraded_below_success_pct: 90   # request success below this => DEGRADED
+  error_below_success_pct: 50      # request success below this => ERROR

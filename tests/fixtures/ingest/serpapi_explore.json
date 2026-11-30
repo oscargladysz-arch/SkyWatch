@@ -1,0 +1,8 @@
+{"search_metadata": {"id": "fixture", "status": "Success", "total_time_taken": 1.6},
+ "search_parameters": {"engine": "google_travel_explore", "departure_id": "JFK", "type": "1", "travel_duration": "1", "month": "0", "currency": "USD", "gl": "us", "hl": "en"},
+ "destinations": [
+  {"destination_id": "/m/01f62", "name": "Barcelona", "country": "Spain", "gps_coordinates": {"latitude": 41.38, "longitude": 2.17}, "thumbnail": "https://example.invalid/bcn.jpg", "destination_airport": {"code": "BCN"}, "start_date": "2027-01-15", "end_date": "2027-01-18", "flight_price": 498, "hotel_price": 140, "flight_duration": 600, "number_of_stops": 1, "airline": "TAP Air Portugal", "airline_code": "TP", "link": "https://www.google.com/travel/explore?tfs=x", "serpapi_link": "https://serpapi.com/search.json?engine=google_travel_explore"},
+  {"destination_id": "/m/030qb3t", "name": "Los Angeles", "country": "United States", "destination_airport": {"code": "LAX"}, "start_date": "2027-01-15", "end_date": "2027-01-18", "flight_price": 174, "flight_duration": 385, "number_of_stops": 0, "airline": "Frontier", "airline_code": "F9"},
+  {"destination_id": "/m/0dtfn", "name": "Reykjavik", "country": "Iceland", "destination_airport": {"code": "KEF"}, "start_date": "2027-03-05", "end_date": "2027-03-07", "flight_price": 310, "flight_duration": 330, "number_of_stops": 0, "airline": "Icelandair", "airline_code": "FI"},
+  {"destination_id": "/m/0156q", "name": "Tokyo", "country": "Japan", "destination_airport": {"code": "HND"}, "start_date": "2027-02-11", "end_date": "2027-02-15", "flight_price": 845, "flight_duration": 830, "number_of_stops": 1, "airline": "ANA", "airline_code": "NH"}
+ ]}

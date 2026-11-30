@@ -1,0 +1,5 @@
+{"success": true, "currency": "usd", "data": [
+  {"show_to_affiliates": false, "origin": "NYC", "destination": "BCN", "depart_date": "2027-01-14", "return_date": "2027-01-18", "number_of_changes": 1, "value": 530, "found_at": "2026-11-28T14:11:12+04:00", "distance": 6150, "actual": true, "trip_class": 0, "duration": 1210},
+  {"show_to_affiliates": false, "origin": "NYC", "destination": "TYO", "depart_date": "2027-02-12", "return_date": "2027-02-16", "number_of_changes": 0, "value": 2950, "found_at": "2026-11-28T09:00:00Z", "distance": 10850, "actual": true, "trip_class": 1, "duration": 1680},
+  {"show_to_affiliates": false, "origin": "NYC", "destination": "DXB", "depart_date": "2027-03-11", "return_date": "2027-03-14", "number_of_changes": 1, "value": 640.4, "found_at": "2026-11-27T22:30:00-05:00", "distance": 11020, "actual": true, "trip_class": 0, "duration": 1600}
+]}

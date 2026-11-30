@@ -1,0 +1,676 @@
+{
+"schema_version": 1,
+"description": "Curated monitored cities per nation: input to scripts/build_catalog.py (ARCHITECTURE.md section 4). Keys are ISO-2 codes (master order). Per nation: centroid (curated; geographic or visual centre, main inhabited group for scattered islands), optional gateway_note (airport-less microstates), optional restriction_note (restricted/sparse airspace, informational only), and cities in rank order (first = primary). Per city: Travelpayouts city code, optional display-name override, airports (must be flightable airports whose reference city_code is the city), and for gateways gateway_note + located_in_iso2.",
+"nations": {
+"AR": {"centroid": {"lat": -38.4161, "lon": -63.6167}, "cities": [
+  {"code": "BUE", "airports": ["EZE", "AEP"]},
+  {"code": "COR", "airports": ["COR"]},
+  {"code": "MDZ", "airports": ["MDZ"]},
+  {"code": "BRC", "name": "Bariloche", "airports": ["BRC"]},
+  {"code": "IGR", "airports": ["IGR"]},
+  {"code": "USH", "airports": ["USH"]}
+]},
+"BO": {"centroid": {"lat": -16.2902, "lon": -63.5887}, "cities": [
+  {"code": "LPB", "airports": ["LPB"]},
+  {"code": "SRZ", "name": "Santa Cruz de la Sierra", "airports": ["VVI"]},
+  {"code": "CBB", "airports": ["CBB"]}
+]},
+"BR": {"centroid": {"lat": -14.235, "lon": -51.9253}, "cities": [
+  {"code": "SAO", "airports": ["GRU", "CGH", "VCP"]},
+  {"code": "RIO", "airports": ["GIG", "SDU"]},
+  {"code": "BSB", "airports": ["BSB"]},
+  {"code": "SSA", "airports": ["SSA"]},
+  {"code": "FOR", "airports": ["FOR"]},
+  {"code": "REC", "airports": ["REC"]},
+  {"code": "BHZ", "airports": ["CNF", "PLU"]},
+  {"code": "MAO", "airports": ["MAO"]}
+]},
+"CL": {"centroid": {"lat": -35.6751, "lon": -71.543}, "cities": [
+  {"code": "SCL", "airports": ["SCL"]},
+  {"code": "PUQ", "airports": ["PUQ"]},
+  {"code": "PMC", "airports": ["PMC"]}
+]},
+"CO": {"centroid": {"lat": 4.5709, "lon": -74.2973}, "cities": [
+  {"code": "BOG", "airports": ["BOG"]},
+  {"code": "MDE", "airports": ["MDE", "EOH"]},
+  {"code": "CTG", "airports": ["CTG"]},
+  {"code": "CLO", "airports": ["CLO"]},
+  {"code": "BAQ", "airports": ["BAQ"]}
+]},
+"EC": {"centroid": {"lat": -1.8312, "lon": -78.1834}, "cities": [
+  {"code": "UIO", "airports": ["UIO"]},
+  {"code": "GYE", "airports": ["GYE"]}
+]},
+"GY": {"centroid": {"lat": 4.8604, "lon": -58.9302}, "cities": [
+  {"code": "GEO", "airports": ["GEO"]}
+]},
+"PY": {"centroid": {"lat": -23.4425, "lon": -58.4438}, "cities": [
+  {"code": "ASU", "airports": ["ASU"]}
+]},
+"PE": {"centroid": {"lat": -9.19, "lon": -75.0152}, "cities": [
+  {"code": "LIM", "airports": ["LIM"]},
+  {"code": "CUZ", "airports": ["CUZ"]},
+  {"code": "AQP", "airports": ["AQP"]}
+]},
+"SR": {"centroid": {"lat": 3.9193, "lon": -56.0278}, "cities": [
+  {"code": "PBM", "airports": ["PBM"]}
+]},
+"UY": {"centroid": {"lat": -32.5228, "lon": -55.7658}, "cities": [
+  {"code": "MVD", "airports": ["MVD"]},
+  {"code": "PDP", "airports": ["PDP"]}
+]},
+"VE": {"centroid": {"lat": 6.4238, "lon": -66.5897}, "cities": [
+  {"code": "CCS", "airports": ["CCS"]},
+  {"code": "MAR", "airports": ["MAR"]},
+  {"code": "VLN", "airports": ["VLN"]}
+]},
+"BZ": {"centroid": {"lat": 17.1899, "lon": -88.4977}, "cities": [
+  {"code": "BZE", "airports": ["BZE"]}
+]},
+"GT": {"centroid": {"lat": 15.7835, "lon": -90.2308}, "cities": [
+  {"code": "GUA", "airports": ["GUA"]},
+  {"code": "FRS", "airports": ["FRS"]}
+]},
+"HN": {"centroid": {"lat": 15.2, "lon": -86.2419}, "cities": [
+  {"code": "SAP", "airports": ["SAP"]},
+  {"code": "XPL", "name": "Tegucigalpa (Palmerola)", "airports": ["XPL"]},
+  {"code": "RTB", "airports": ["RTB"]}
+]},
+"SV": {"centroid": {"lat": 13.7942, "lon": -88.8965}, "cities": [
+  {"code": "SAL", "airports": ["SAL"]}
+]},
+"NI": {"centroid": {"lat": 12.8654, "lon": -85.2072}, "cities": [
+  {"code": "MGA", "airports": ["MGA"]}
+]},
+"PA": {"centroid": {"lat": 8.538, "lon": -80.7821}, "cities": [
+  {"code": "PTY", "airports": ["PTY", "PAC"]},
+  {"code": "BOC", "airports": ["BOC"]}
+]},
+"CU": {"centroid": {"lat": 21.5218, "lon": -77.7812}, "cities": [
+  {"code": "HAV", "airports": ["HAV"]},
+  {"code": "VRA", "airports": ["VRA"]},
+  {"code": "HOG", "airports": ["HOG"]}
+]},
+"JM": {"centroid": {"lat": 18.1096, "lon": -77.2975}, "cities": [
+  {"code": "MBJ", "airports": ["MBJ"]},
+  {"code": "KIN", "airports": ["KIN"]}
+]},
+"HT": {"centroid": {"lat": 18.9712, "lon": -72.2852}, "restriction_note": "FAA has barred US carriers from Haiti since Nov 2024 after aircraft were hit by gunfire; airports close frequently.", "cities": [
+  {"code": "PAP", "airports": ["PAP"]},
+  {"code": "CAP", "airports": ["CAP"]}
+]},
+"AG": {"centroid": {"lat": 17.0608, "lon": -61.7964}, "cities": [
+  {"code": "ANU", "airports": ["ANU"]}
+]},
+"BB": {"centroid": {"lat": 13.1939, "lon": -59.5432}, "cities": [
+  {"code": "BGI", "airports": ["BGI"]}
+]},
+"DM": {"centroid": {"lat": 15.415, "lon": -61.371}, "cities": [
+  {"code": "DOM", "airports": ["DOM"]}
+]},
+"GD": {"centroid": {"lat": 12.1165, "lon": -61.679}, "cities": [
+  {"code": "GND", "airports": ["GND"]}
+]},
+"KN": {"centroid": {"lat": 17.3578, "lon": -62.783}, "cities": [
+  {"code": "SKB", "airports": ["SKB"]}
+]},
+"LC": {"centroid": {"lat": 13.9094, "lon": -60.9789}, "cities": [
+  {"code": "SLU", "airports": ["UVF", "SLU"]}
+]},
+"VC": {"centroid": {"lat": 13.2528, "lon": -61.1971}, "cities": [
+  {"code": "SVD", "name": "Kingstown", "airports": ["SVD"]}
+]},
+"TT": {"centroid": {"lat": 10.6918, "lon": -61.2225}, "cities": [
+  {"code": "POS", "name": "Port of Spain", "airports": ["POS"]},
+  {"code": "TAB", "airports": ["TAB"]}
+]},
+"AU": {"centroid": {"lat": -25.2744, "lon": 133.7751}, "cities": [
+  {"code": "SYD", "airports": ["SYD", "WSI"]},
+  {"code": "MEL", "airports": ["MEL", "AVV"]},
+  {"code": "BNE", "airports": ["BNE"]},
+  {"code": "PER", "airports": ["PER"]},
+  {"code": "ADL", "airports": ["ADL"]},
+  {"code": "OOL", "airports": ["OOL"]},
+  {"code": "CNS", "airports": ["CNS"]},
+  {"code": "HBA", "airports": ["HBA"]}
+]},
+"NZ": {"centroid": {"lat": -40.9006, "lon": 174.886}, "cities": [
+  {"code": "AKL", "airports": ["AKL"]},
+  {"code": "CHC", "airports": ["CHC"]},
+  {"code": "WLG", "airports": ["WLG"]},
+  {"code": "ZQN", "airports": ["ZQN"]}
+]},
+"PG": {"centroid": {"lat": -6.315, "lon": 143.9556}, "cities": [
+  {"code": "POM", "airports": ["POM"]}
+]},
+"FJ": {"centroid": {"lat": -17.7134, "lon": 178.065}, "cities": [
+  {"code": "NAN", "airports": ["NAN"]},
+  {"code": "SUV", "airports": ["SUV"]}
+]},
+"SB": {"centroid": {"lat": -9.6457, "lon": 160.1562}, "cities": [
+  {"code": "HIR", "airports": ["HIR"]}
+]},
+"VU": {"centroid": {"lat": -15.3767, "lon": 166.9592}, "cities": [
+  {"code": "VLI", "airports": ["VLI"]}
+]},
+"WS": {"centroid": {"lat": -13.759, "lon": -172.1046}, "cities": [
+  {"code": "APW", "airports": ["APW"]}
+]},
+"TO": {"centroid": {"lat": -21.179, "lon": -175.1982}, "cities": [
+  {"code": "TBU", "airports": ["TBU"]}
+]},
+"KI": {"centroid": {"lat": 1.42, "lon": 173.0}, "cities": [
+  {"code": "TRW", "airports": ["TRW"]}
+]},
+"FM": {"centroid": {"lat": 6.8874, "lon": 158.215}, "cities": [
+  {"code": "PNI", "airports": ["PNI"]},
+  {"code": "TKK", "name": "Chuuk", "airports": ["TKK"]}
+]},
+"MH": {"centroid": {"lat": 7.1315, "lon": 171.1845}, "cities": [
+  {"code": "MAJ", "airports": ["MAJ"]}
+]},
+"PW": {"centroid": {"lat": 7.515, "lon": 134.5825}, "cities": [
+  {"code": "ROR", "airports": ["ROR"]}
+]},
+"NR": {"centroid": {"lat": -0.5228, "lon": 166.9315}, "cities": [
+  {"code": "INU", "name": "Nauru", "airports": ["INU"]}
+]},
+"TV": {"centroid": {"lat": -8.5211, "lon": 179.1983}, "cities": [
+  {"code": "FUN", "name": "Funafuti", "airports": ["FUN"]}
+]},
+"IS": {"centroid": {"lat": 64.9631, "lon": -19.0208}, "cities": [
+  {"code": "REK", "airports": ["KEF", "RKV"]}
+]},
+"SE": {"centroid": {"lat": 62.4, "lon": 16.0}, "cities": [
+  {"code": "STO", "airports": ["ARN", "BMA", "NYO", "VST"]},
+  {"code": "GOT", "airports": ["GOT"]},
+  {"code": "MMA", "airports": ["MMX"]}
+]},
+"FI": {"centroid": {"lat": 64.5, "lon": 26.0}, "cities": [
+  {"code": "HEL", "airports": ["HEL"]},
+  {"code": "RVN", "airports": ["RVN"]}
+]},
+"DK": {"centroid": {"lat": 56.2639, "lon": 9.5018}, "cities": [
+  {"code": "CPH", "airports": ["CPH"]},
+  {"code": "BLL", "airports": ["BLL"]}
+]},
+"NL": {"centroid": {"lat": 52.1326, "lon": 5.2913}, "cities": [
+  {"code": "AMS", "airports": ["AMS"]},
+  {"code": "EIN", "airports": ["EIN"]}
+]},
+"BE": {"centroid": {"lat": 50.5039, "lon": 4.4699}, "cities": [
+  {"code": "BRU", "airports": ["BRU", "CRL"]}
+]},
+"LU": {"centroid": {"lat": 49.8153, "lon": 6.1296}, "cities": [
+  {"code": "LUX", "airports": ["LUX"]}
+]},
+"MC": {"centroid": {"lat": 43.7384, "lon": 7.4246}, "gateway_note": "Monaco has no airport; its nearest commercial gateway is Nice Côte d'Azur (NCE), France, about 30 km by road.", "cities": [
+  {"code": "NCE", "airports": ["NCE"], "gateway_note": "Gateway for Monaco: Nice Côte d'Azur Airport, France, about 30 km from Monaco.", "located_in_iso2": "FR"}
+]},
+"AD": {"centroid": {"lat": 42.5462, "lon": 1.6016}, "gateway_note": "Andorra has no commercial airport; its nearest gateways are Barcelona–El Prat (BCN), Spain, about 200 km, and Toulouse–Blagnac (TLS), France, about 190 km by road.", "cities": [
+  {"code": "BCN", "airports": ["BCN"], "gateway_note": "Gateway for Andorra: Barcelona–El Prat Airport, Spain, about 200 km by road from Andorra la Vella.", "located_in_iso2": "ES"},
+  {"code": "TLS", "airports": ["TLS"], "gateway_note": "Gateway for Andorra: Toulouse–Blagnac Airport, France, about 190 km by road from Andorra la Vella.", "located_in_iso2": "FR"}
+]},
+"LI": {"centroid": {"lat": 47.166, "lon": 9.5554}, "gateway_note": "Liechtenstein has no airport; its nearest major gateway is Zurich (ZRH), Switzerland, about 115 km by road.", "cities": [
+  {"code": "ZRH", "airports": ["ZRH"], "gateway_note": "Gateway for Liechtenstein: Zurich Airport, Switzerland, about 115 km by road from Vaduz.", "located_in_iso2": "CH"}
+]},
+"SM": {"centroid": {"lat": 43.9424, "lon": 12.4578}, "gateway_note": "San Marino has no airport; its nearest gateways are Rimini (RMI), about 25 km, and Bologna (BLQ), about 135 km by road, both in Italy.", "cities": [
+  {"code": "RMI", "airports": ["RMI"], "gateway_note": "Gateway for San Marino: Rimini Federico Fellini Airport, Italy, about 25 km away.", "located_in_iso2": "IT"},
+  {"code": "BLQ", "airports": ["BLQ"], "gateway_note": "Gateway for San Marino: Bologna Guglielmo Marconi Airport, Italy, about 135 km by road.", "located_in_iso2": "IT"}
+]},
+"MT": {"centroid": {"lat": 35.9375, "lon": 14.3754}, "cities": [
+  {"code": "MLA", "airports": ["MLA"]}
+]},
+"EE": {"centroid": {"lat": 58.5953, "lon": 25.0136}, "cities": [
+  {"code": "TLL", "airports": ["TLL"]}
+]},
+"LV": {"centroid": {"lat": 56.8796, "lon": 24.6032}, "cities": [
+  {"code": "RIX", "airports": ["RIX"]}
+]},
+"LT": {"centroid": {"lat": 55.1694, "lon": 23.8813}, "cities": [
+  {"code": "VNO", "airports": ["VNO"]},
+  {"code": "KUN", "airports": ["KUN"]}
+]},
+"BY": {"centroid": {"lat": 53.7098, "lon": 27.9534}, "restriction_note": "EU/UK airspace bans on Belarusian carriers since 2021 and FAA restrictions on the Minsk FIR; no direct Western flights.", "cities": [
+  {"code": "MSQ", "airports": ["MSQ"]}
+]},
+"UA": {"centroid": {"lat": 48.3794, "lon": 31.1656}, "restriction_note": "Civil airspace closed since 24 Feb 2022 (Russian invasion); no commercial flights operate.", "cities": [
+  {"code": "IEV", "airports": ["KBP", "IEV"]},
+  {"code": "LWO", "airports": ["LWO"]},
+  {"code": "ODS", "airports": ["ODS"]}
+]},
+"MD": {"centroid": {"lat": 47.4116, "lon": 28.3699}, "cities": [
+  {"code": "RMO", "airports": ["RMO"]}
+]},
+"RU": {"centroid": {"lat": 61.524, "lon": 105.3188}, "restriction_note": "Western sanctions and reciprocal airspace closures since 2022; no US/EU carriers, connections only via third-country hubs.", "cities": [
+  {"code": "MOW", "airports": ["SVO", "DME", "VKO", "ZIA"]},
+  {"code": "LED", "airports": ["LED"]},
+  {"code": "AER", "name": "Sochi", "airports": ["AER"]},
+  {"code": "SVX", "airports": ["SVX"]},
+  {"code": "OVB", "airports": ["OVB"]},
+  {"code": "VVO", "airports": ["VVO"]}
+]},
+"SI": {"centroid": {"lat": 46.1512, "lon": 14.9955}, "cities": [
+  {"code": "LJU", "airports": ["LJU"]}
+]},
+"BA": {"centroid": {"lat": 43.9159, "lon": 17.6791}, "cities": [
+  {"code": "SJJ", "airports": ["SJJ"]},
+  {"code": "TZL", "airports": ["TZL"]}
+]},
+"RS": {"centroid": {"lat": 44.0165, "lon": 21.0059}, "cities": [
+  {"code": "BEG", "airports": ["BEG"]},
+  {"code": "INI", "airports": ["INI"]}
+]},
+"ME": {"centroid": {"lat": 42.7087, "lon": 19.3744}, "cities": [
+  {"code": "TGD", "airports": ["TGD"]},
+  {"code": "TIV", "airports": ["TIV"]}
+]},
+"AL": {"centroid": {"lat": 41.1533, "lon": 20.1683}, "cities": [
+  {"code": "TIA", "airports": ["TIA"]}
+]},
+"MK": {"centroid": {"lat": 41.6086, "lon": 21.7453}, "cities": [
+  {"code": "SKP", "airports": ["SKP"]},
+  {"code": "OHD", "airports": ["OHD"]}
+]},
+"CY": {"centroid": {"lat": 35.1264, "lon": 33.4299}, "cities": [
+  {"code": "LCA", "airports": ["LCA"]},
+  {"code": "PFO", "airports": ["PFO"]}
+]},
+"GE": {"centroid": {"lat": 42.3154, "lon": 43.3569}, "cities": [
+  {"code": "TBS", "airports": ["TBS"]},
+  {"code": "KUT", "airports": ["KUT"]},
+  {"code": "BUS", "airports": ["BUS"]}
+]},
+"AM": {"centroid": {"lat": 40.0691, "lon": 45.0382}, "cities": [
+  {"code": "EVN", "airports": ["EVN"]}
+]},
+"AZ": {"centroid": {"lat": 40.1431, "lon": 47.5769}, "cities": [
+  {"code": "BAK", "airports": ["GYD"]}
+]},
+"SY": {"centroid": {"lat": 34.8021, "lon": 38.9968}, "restriction_note": "Post-war airspace; limited international service and no US carriers.", "cities": [
+  {"code": "DAM", "airports": ["DAM"]},
+  {"code": "ALP", "airports": ["ALP"]}
+]},
+"LB": {"centroid": {"lat": 33.8547, "lon": 35.8623}, "cities": [
+  {"code": "BEY", "airports": ["BEY"]}
+]},
+"IL": {"centroid": {"lat": 31.0461, "lon": 34.8516}, "cities": [
+  {"code": "TLV", "name": "Tel Aviv", "airports": ["TLV"]},
+  {"code": "ETM", "airports": ["ETM"]}
+]},
+"JO": {"centroid": {"lat": 30.5852, "lon": 36.2384}, "cities": [
+  {"code": "AMM", "airports": ["AMM", "ADJ"]},
+  {"code": "AQJ", "airports": ["AQJ"]}
+]},
+"IQ": {"centroid": {"lat": 33.2232, "lon": 43.6793}, "cities": [
+  {"code": "BGW", "airports": ["BGW"]},
+  {"code": "EBL", "airports": ["EBL"]},
+  {"code": "BSR", "airports": ["BSR"]}
+]},
+"IR": {"centroid": {"lat": 32.4279, "lon": 53.688}, "restriction_note": "US sanctions and FAA prohibition of US operators in the Tehran FIR; no US-linked service, frequent airspace closures.", "cities": [
+  {"code": "THR", "airports": ["IKA", "THR"]},
+  {"code": "MHD", "airports": ["MHD"]},
+  {"code": "SYZ", "airports": ["SYZ"]},
+  {"code": "IFN", "name": "Isfahan", "airports": ["IFN"]}
+]},
+"KW": {"centroid": {"lat": 29.3117, "lon": 47.4818}, "cities": [
+  {"code": "KWI", "airports": ["KWI"]}
+]},
+"BH": {"centroid": {"lat": 26.0667, "lon": 50.5577}, "cities": [
+  {"code": "BAH", "airports": ["BAH"]}
+]},
+"QA": {"centroid": {"lat": 25.3548, "lon": 51.1839}, "cities": [
+  {"code": "DOH", "airports": ["DOH"]}
+]},
+"AE": {"centroid": {"lat": 23.4241, "lon": 53.8478}, "cities": [
+  {"code": "DXB", "airports": ["DXB", "DWC"]},
+  {"code": "AUH", "airports": ["AUH"]},
+  {"code": "SHJ", "airports": ["SHJ"]}
+]},
+"OM": {"centroid": {"lat": 21.5126, "lon": 55.9233}, "cities": [
+  {"code": "MCT", "airports": ["MCT"]},
+  {"code": "SLL", "airports": ["SLL"]}
+]},
+"YE": {"centroid": {"lat": 15.5527, "lon": 48.5164}, "restriction_note": "Ongoing armed conflict; very limited commercial service, mostly via Aden.", "cities": [
+  {"code": "SAH", "airports": ["SAH"]},
+  {"code": "ADE", "airports": ["ADE"]}
+]},
+"SA": {"centroid": {"lat": 23.8859, "lon": 45.0792}, "cities": [
+  {"code": "RUH", "airports": ["RUH"]},
+  {"code": "JED", "airports": ["JED"]},
+  {"code": "DMM", "airports": ["DMM"]},
+  {"code": "MED", "airports": ["MED"]}
+]},
+"KZ": {"centroid": {"lat": 48.0196, "lon": 66.9237}, "cities": [
+  {"code": "ALA", "airports": ["ALA"]},
+  {"code": "NQZ", "airports": ["NQZ"]},
+  {"code": "CIT", "airports": ["CIT"]}
+]},
+"UZ": {"centroid": {"lat": 41.3775, "lon": 64.5853}, "cities": [
+  {"code": "TAS", "airports": ["TAS"]},
+  {"code": "SKD", "airports": ["SKD"]},
+  {"code": "BHK", "airports": ["BHK"]}
+]},
+"TM": {"centroid": {"lat": 38.9697, "lon": 59.5563}, "cities": [
+  {"code": "ASB", "airports": ["ASB"]}
+]},
+"KG": {"centroid": {"lat": 41.2044, "lon": 74.7661}, "cities": [
+  {"code": "BSZ", "airports": ["BSZ"]},
+  {"code": "OSS", "airports": ["OSS"]}
+]},
+"TJ": {"centroid": {"lat": 38.861, "lon": 71.2761}, "cities": [
+  {"code": "DYU", "airports": ["DYU"]},
+  {"code": "LBD", "airports": ["LBD"]}
+]},
+"AF": {"centroid": {"lat": 33.9391, "lon": 67.71}, "restriction_note": "Taliban rule since 2021; FAA prohibits US operators in the Kabul FIR; very limited international flights.", "cities": [
+  {"code": "KBL", "airports": ["KBL"]}
+]},
+"PK": {"centroid": {"lat": 30.3753, "lon": 69.3451}, "cities": [
+  {"code": "KHI", "airports": ["KHI"]},
+  {"code": "LHE", "airports": ["LHE"]},
+  {"code": "ISB", "airports": ["ISB"]},
+  {"code": "PEW", "airports": ["PEW"]}
+]},
+"IN": {"centroid": {"lat": 20.5937, "lon": 78.9629}, "cities": [
+  {"code": "DEL", "name": "Delhi", "airports": ["DEL", "DXN"]},
+  {"code": "BOM", "airports": ["BOM", "NMI"]},
+  {"code": "BLR", "airports": ["BLR"]},
+  {"code": "HYD", "airports": ["HYD"]},
+  {"code": "MAA", "airports": ["MAA"]},
+  {"code": "CCU", "airports": ["CCU"]},
+  {"code": "AMD", "airports": ["AMD"]},
+  {"code": "COK", "airports": ["COK"]}
+]},
+"NP": {"centroid": {"lat": 28.3949, "lon": 84.124}, "cities": [
+  {"code": "KTM", "airports": ["KTM"]}
+]},
+"BT": {"centroid": {"lat": 27.5142, "lon": 90.4336}, "cities": [
+  {"code": "PBH", "airports": ["PBH"]}
+]},
+"BD": {"centroid": {"lat": 23.685, "lon": 90.3563}, "cities": [
+  {"code": "DAC", "airports": ["DAC"]},
+  {"code": "CGP", "airports": ["CGP"]},
+  {"code": "ZYL", "airports": ["ZYL"]}
+]},
+"LK": {"centroid": {"lat": 7.8731, "lon": 80.7718}, "cities": [
+  {"code": "CMB", "airports": ["CMB"]}
+]},
+"MV": {"centroid": {"lat": 3.2028, "lon": 73.2207}, "cities": [
+  {"code": "MLE", "airports": ["MLE"]}
+]},
+"MN": {"centroid": {"lat": 46.8625, "lon": 103.8467}, "cities": [
+  {"code": "UBN", "airports": ["UBN"]}
+]},
+"CN": {"centroid": {"lat": 35.8617, "lon": 104.1954}, "cities": [
+  {"code": "BJS", "airports": ["PEK", "PKX"]},
+  {"code": "SHA", "airports": ["PVG", "SHA"]},
+  {"code": "CAN", "airports": ["CAN"]},
+  {"code": "SZX", "airports": ["SZX"]},
+  {"code": "CTU", "airports": ["TFU", "CTU"]},
+  {"code": "CKG", "airports": ["CKG"]},
+  {"code": "SIA", "name": "Xi'an", "airports": ["XIY"]},
+  {"code": "HGH", "airports": ["HGH"]}
+]},
+"KP": {"centroid": {"lat": 40.3399, "lon": 127.5101}, "restriction_note": "US passport travel ban since 2017; only sparse Air Koryo flights via Beijing and Vladivostok.", "cities": [
+  {"code": "FNJ", "airports": ["FNJ"]}
+]},
+"KR": {"centroid": {"lat": 35.9078, "lon": 127.7669}, "cities": [
+  {"code": "SEL", "airports": ["ICN", "GMP"]},
+  {"code": "PUS", "airports": ["PUS"]},
+  {"code": "CJU", "airports": ["CJU"]}
+]},
+"JP": {"centroid": {"lat": 36.2048, "lon": 138.2529}, "cities": [
+  {"code": "TYO", "airports": ["HND", "NRT"]},
+  {"code": "OSA", "airports": ["KIX", "ITM", "UKB"]},
+  {"code": "NGO", "airports": ["NGO", "NKM"]},
+  {"code": "SPK", "airports": ["CTS", "OKD"]},
+  {"code": "FUK", "airports": ["FUK"]},
+  {"code": "OKA", "airports": ["OKA"]}
+]},
+"MM": {"centroid": {"lat": 21.914, "lon": 95.9562}, "cities": [
+  {"code": "RGN", "airports": ["RGN"]},
+  {"code": "MDL", "airports": ["MDL"]}
+]},
+"TH": {"centroid": {"lat": 15.87, "lon": 100.9925}, "cities": [
+  {"code": "BKK", "airports": ["BKK", "DMK"]},
+  {"code": "HKT", "airports": ["HKT"]},
+  {"code": "CNX", "airports": ["CNX"]},
+  {"code": "USM", "airports": ["USM"]}
+]},
+"LA": {"centroid": {"lat": 19.8563, "lon": 102.4955}, "cities": [
+  {"code": "VTE", "airports": ["VTE"]},
+  {"code": "LPQ", "airports": ["LPQ"]}
+]},
+"KH": {"centroid": {"lat": 12.5657, "lon": 104.991}, "cities": [
+  {"code": "PNH", "airports": ["KTI"]},
+  {"code": "SAI", "airports": ["SAI"]}
+]},
+"VN": {"centroid": {"lat": 14.0583, "lon": 108.2772}, "cities": [
+  {"code": "SGN", "airports": ["SGN"]},
+  {"code": "HAN", "airports": ["HAN"]},
+  {"code": "DAD", "airports": ["DAD"]},
+  {"code": "PQC", "airports": ["PQC"]}
+]},
+"MY": {"centroid": {"lat": 4.2105, "lon": 101.9758}, "cities": [
+  {"code": "KUL", "airports": ["KUL", "SZB"]},
+  {"code": "PEN", "airports": ["PEN"]},
+  {"code": "BKI", "name": "Kota Kinabalu", "airports": ["BKI"]},
+  {"code": "LGK", "airports": ["LGK"]}
+]},
+"SG": {"centroid": {"lat": 1.3521, "lon": 103.8198}, "cities": [
+  {"code": "SIN", "airports": ["SIN", "XSP"]}
+]},
+"BN": {"centroid": {"lat": 4.5353, "lon": 114.7277}, "cities": [
+  {"code": "BWN", "airports": ["BWN"]}
+]},
+"ID": {"centroid": {"lat": -0.7893, "lon": 113.9213}, "cities": [
+  {"code": "JKT", "airports": ["CGK", "HLP"]},
+  {"code": "DPS", "airports": ["DPS"]},
+  {"code": "SUB", "airports": ["SUB"]},
+  {"code": "MES", "airports": ["KNO"]},
+  {"code": "UPG", "airports": ["UPG"]},
+  {"code": "JOG", "airports": ["YIA", "JOG"]},
+  {"code": "LOP", "name": "Lombok", "airports": ["LOP"]}
+]},
+"TL": {"centroid": {"lat": -8.8742, "lon": 125.7275}, "cities": [
+  {"code": "DIL", "airports": ["DIL"]}
+]},
+"PH": {"centroid": {"lat": 12.8797, "lon": 121.774}, "cities": [
+  {"code": "MNL", "airports": ["MNL"]},
+  {"code": "CEB", "name": "Cebu", "airports": ["CEB"]},
+  {"code": "CRK", "name": "Clark", "airports": ["CRK"]},
+  {"code": "DVO", "name": "Davao", "airports": ["DVO"]},
+  {"code": "MPH", "name": "Boracay (Caticlan)", "airports": ["MPH"]}
+]},
+"MA": {"centroid": {"lat": 31.7917, "lon": -7.0926}, "cities": [
+  {"code": "CMN", "airports": ["CMN"]},
+  {"code": "RAK", "airports": ["RAK"]},
+  {"code": "AGA", "airports": ["AGA"]},
+  {"code": "FEZ", "airports": ["FEZ"]},
+  {"code": "TNG", "airports": ["TNG"]}
+]},
+"DZ": {"centroid": {"lat": 28.0339, "lon": 1.6596}, "cities": [
+  {"code": "ALG", "airports": ["ALG"]},
+  {"code": "ORN", "airports": ["ORN"]},
+  {"code": "CZL", "airports": ["CZL"]}
+]},
+"LY": {"centroid": {"lat": 26.3351, "lon": 17.2283}, "restriction_note": "Armed conflict; FAA prohibits US operators in the Tripoli FIR; sparse service via Mitiga and Benina.", "cities": [
+  {"code": "MJI", "airports": ["MJI"]},
+  {"code": "BEN", "airports": ["BEN"]}
+]},
+"EG": {"centroid": {"lat": 26.8206, "lon": 30.8025}, "cities": [
+  {"code": "CAI", "airports": ["CAI", "SPX"]},
+  {"code": "HRG", "airports": ["HRG"]},
+  {"code": "SSH", "airports": ["SSH"]},
+  {"code": "LXR", "airports": ["LXR"]}
+]},
+"SD": {"centroid": {"lat": 12.8628, "lon": 30.2176}, "restriction_note": "Civil war since April 2023; Khartoum airport largely closed, limited flights via Port Sudan.", "cities": [
+  {"code": "PZU", "airports": ["PZU"]},
+  {"code": "KRT", "airports": ["KRT"]}
+]},
+"MR": {"centroid": {"lat": 21.0079, "lon": -10.9408}, "cities": [
+  {"code": "NKC", "airports": ["NKC"]}
+]},
+"ML": {"centroid": {"lat": 17.5707, "lon": -3.9962}, "cities": [
+  {"code": "BKO", "airports": ["BKO"]}
+]},
+"NE": {"centroid": {"lat": 17.6078, "lon": 8.0817}, "cities": [
+  {"code": "NIM", "airports": ["NIM"]}
+]},
+"SN": {"centroid": {"lat": 14.4974, "lon": -14.4524}, "cities": [
+  {"code": "DKR", "airports": ["DSS"]}
+]},
+"GM": {"centroid": {"lat": 13.4432, "lon": -15.3101}, "cities": [
+  {"code": "BJL", "airports": ["BJL"]}
+]},
+"GW": {"centroid": {"lat": 11.8037, "lon": -15.1804}, "cities": [
+  {"code": "OXB", "airports": ["OXB"]}
+]},
+"GN": {"centroid": {"lat": 9.9456, "lon": -9.6966}, "cities": [
+  {"code": "CKY", "airports": ["CKY"]}
+]},
+"SL": {"centroid": {"lat": 8.4606, "lon": -11.7799}, "cities": [
+  {"code": "FNA", "airports": ["FNA"]}
+]},
+"LR": {"centroid": {"lat": 6.4281, "lon": -9.4295}, "cities": [
+  {"code": "MLW", "airports": ["ROB"]}
+]},
+"CI": {"centroid": {"lat": 7.54, "lon": -5.5471}, "cities": [
+  {"code": "ABJ", "airports": ["ABJ"]}
+]},
+"BF": {"centroid": {"lat": 12.2383, "lon": -1.5616}, "cities": [
+  {"code": "OUA", "airports": ["OUA"]}
+]},
+"GH": {"centroid": {"lat": 7.9465, "lon": -1.0232}, "cities": [
+  {"code": "ACC", "airports": ["ACC"]},
+  {"code": "KMS", "airports": ["KMS"]}
+]},
+"TG": {"centroid": {"lat": 8.6195, "lon": 0.8248}, "cities": [
+  {"code": "LFW", "airports": ["LFW"]}
+]},
+"BJ": {"centroid": {"lat": 9.3077, "lon": 2.3158}, "cities": [
+  {"code": "COO", "airports": ["COO"]}
+]},
+"NG": {"centroid": {"lat": 9.082, "lon": 8.6753}, "cities": [
+  {"code": "LOS", "airports": ["LOS"]},
+  {"code": "ABV", "airports": ["ABV"]},
+  {"code": "PHC", "airports": ["PHC"]}
+]},
+"CV": {"centroid": {"lat": 16.0021, "lon": -24.0132}, "cities": [
+  {"code": "SID", "airports": ["SID"]},
+  {"code": "RAI", "airports": ["RAI"]}
+]},
+"TD": {"centroid": {"lat": 15.4542, "lon": 18.7322}, "cities": [
+  {"code": "NDJ", "airports": ["NDJ"]}
+]},
+"CF": {"centroid": {"lat": 6.6111, "lon": 20.9394}, "cities": [
+  {"code": "BGF", "airports": ["BGF"]}
+]},
+"CM": {"centroid": {"lat": 7.3697, "lon": 12.3547}, "cities": [
+  {"code": "DLA", "airports": ["DLA"]},
+  {"code": "YAO", "airports": ["NSI"]}
+]},
+"GQ": {"centroid": {"lat": 1.6508, "lon": 10.2679}, "cities": [
+  {"code": "SSG", "airports": ["SSG"]}
+]},
+"GA": {"centroid": {"lat": -0.8037, "lon": 11.6094}, "cities": [
+  {"code": "LBV", "airports": ["LBV"]}
+]},
+"CG": {"centroid": {"lat": -0.228, "lon": 15.8277}, "cities": [
+  {"code": "BZV", "airports": ["BZV"]},
+  {"code": "PNR", "airports": ["PNR"]}
+]},
+"CD": {"centroid": {"lat": -4.0383, "lon": 21.7587}, "cities": [
+  {"code": "FIH", "airports": ["FIH"]},
+  {"code": "FBM", "airports": ["FBM"]}
+]},
+"ST": {"centroid": {"lat": 0.1864, "lon": 6.6131}, "cities": [
+  {"code": "TMS", "name": "Sao Tome", "airports": ["TMS"]}
+]},
+"AO": {"centroid": {"lat": -11.2027, "lon": 17.8739}, "cities": [
+  {"code": "LAD", "airports": ["NBJ", "LAD"]}
+]},
+"SS": {"centroid": {"lat": 7.8627, "lon": 29.6949}, "restriction_note": "Instability and FAA airspace restrictions; very sparse international service via Juba.", "cities": [
+  {"code": "JUB", "airports": ["JUB"]}
+]},
+"ER": {"centroid": {"lat": 15.1794, "lon": 39.7823}, "cities": [
+  {"code": "ASM", "airports": ["ASM"]}
+]},
+"ET": {"centroid": {"lat": 9.145, "lon": 40.4897}, "cities": [
+  {"code": "ADD", "airports": ["ADD"]}
+]},
+"DJ": {"centroid": {"lat": 11.8251, "lon": 42.5903}, "cities": [
+  {"code": "JIB", "airports": ["JIB"]}
+]},
+"SO": {"centroid": {"lat": 5.1521, "lon": 46.1996}, "restriction_note": "Armed conflict; FAA restricts US operators in the Mogadishu FIR; sparse international service.", "cities": [
+  {"code": "MGQ", "airports": ["MGQ"]},
+  {"code": "HGA", "airports": ["HGA"]}
+]},
+"KE": {"centroid": {"lat": -0.0236, "lon": 37.9062}, "cities": [
+  {"code": "NBO", "airports": ["NBO", "WIL"]},
+  {"code": "MBA", "airports": ["MBA"]}
+]},
+"UG": {"centroid": {"lat": 1.3733, "lon": 32.2903}, "cities": [
+  {"code": "EBB", "name": "Kampala (Entebbe)", "airports": ["EBB"]}
+]},
+"RW": {"centroid": {"lat": -1.9403, "lon": 29.8739}, "cities": [
+  {"code": "KGL", "airports": ["KGL"]}
+]},
+"BI": {"centroid": {"lat": -3.3731, "lon": 29.9189}, "cities": [
+  {"code": "BJM", "airports": ["BJM"]}
+]},
+"TZ": {"centroid": {"lat": -6.369, "lon": 34.8888}, "cities": [
+  {"code": "DAR", "name": "Dar es Salaam", "airports": ["DAR"]},
+  {"code": "JRO", "airports": ["JRO"]},
+  {"code": "ZNZ", "airports": ["ZNZ"]}
+]},
+"MZ": {"centroid": {"lat": -18.6657, "lon": 35.5296}, "cities": [
+  {"code": "MPM", "airports": ["MPM"]}
+]},
+"MW": {"centroid": {"lat": -13.2543, "lon": 34.3015}, "cities": [
+  {"code": "LLW", "airports": ["LLW"]},
+  {"code": "BLZ", "airports": ["BLZ"]}
+]},
+"ZM": {"centroid": {"lat": -13.1339, "lon": 27.8493}, "cities": [
+  {"code": "LUN", "airports": ["LUN"]},
+  {"code": "LVI", "airports": ["LVI"]}
+]},
+"ZW": {"centroid": {"lat": -19.0154, "lon": 29.1549}, "cities": [
+  {"code": "HRE", "airports": ["HRE"]},
+  {"code": "VFA", "airports": ["VFA"]}
+]},
+"MG": {"centroid": {"lat": -18.7669, "lon": 46.8691}, "cities": [
+  {"code": "TNR", "airports": ["TNR"]},
+  {"code": "NOS", "name": "Nosy Be", "airports": ["NOS"]}
+]},
+"KM": {"centroid": {"lat": -11.875, "lon": 43.8722}, "cities": [
+  {"code": "HAH", "airports": ["HAH"]}
+]},
+"MU": {"centroid": {"lat": -20.3484, "lon": 57.5522}, "cities": [
+  {"code": "MRU", "airports": ["MRU"]}
+]},
+"SC": {"centroid": {"lat": -4.6796, "lon": 55.492}, "cities": [
+  {"code": "SEZ", "airports": ["SEZ"]}
+]},
+"NA": {"centroid": {"lat": -22.9576, "lon": 18.4904}, "cities": [
+  {"code": "WDH", "airports": ["WDH", "ERS"]}
+]},
+"BW": {"centroid": {"lat": -22.3285, "lon": 24.6849}, "cities": [
+  {"code": "GBE", "airports": ["GBE"]},
+  {"code": "MUB", "airports": ["MUB"]}
+]},
+"ZA": {"centroid": {"lat": -30.5595, "lon": 22.9375}, "cities": [
+  {"code": "JNB", "airports": ["JNB", "HLA"]},
+  {"code": "CPT", "airports": ["CPT"]},
+  {"code": "DUR", "airports": ["DUR"]},
+  {"code": "PLZ", "name": "Gqeberha (Port Elizabeth)", "airports": ["PLZ"]},
+  {"code": "NLP", "name": "Nelspruit (Kruger)", "airports": ["MQP"]}
+]},
+"LS": {"centroid": {"lat": -29.61, "lon": 28.2336}, "cities": [
+  {"code": "MSU", "airports": ["MSU"]}
+]},
+"SZ": {"centroid": {"lat": -26.5225, "lon": 31.4659}, "cities": [
+  {"code": "MTS", "airports": ["SHO"]}
+]}
+}
+}

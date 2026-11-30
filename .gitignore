@@ -1,0 +1,28 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# --- Node / web ---
+node_modules/
+web/dist/
+web/.vite/
+web/coverage/
+*.tsbuildinfo
+
+# --- Secrets ---
+.env
+.env.*
+!.env.example
+
+# --- SkyWatch non-live state: NEVER commit demo/mock state or caches ---
+data/demo/
+data/cache/
+data/tmp/
+
+# --- OS / editors ---
+.DS_Store
+.idea/
+.vscode/

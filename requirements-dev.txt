@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=8.3,<10
+respx>=0.22,<1.0
+jsonschema>=4.23,<5
