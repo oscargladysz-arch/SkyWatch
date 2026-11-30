@@ -55,7 +55,7 @@ serpapi:
   params:
     engine: google_travel_explore
     type: 1                  # round trip
-    travel_duration: 1       # weekend
+    travel_duration: 2       # 1 week; weekend (1) trips are too short for the 3-7 night windows
     month: 0                 # next 6 months
     currency: USD
     gl: us

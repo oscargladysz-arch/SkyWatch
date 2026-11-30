@@ -1,8 +1,9 @@
 """Optional SerpApi Google Travel Explore enrichment (ARCHITECTURE.md §5.7).
 
 Verified against serpapi.com/google-travel-explore-api: ``departure_id`` takes an uppercase airport
-IATA code (or a location kgmid); ``type=1`` round trip (default); ``travel_duration=1`` weekend;
-``month=0`` all months in the next 6; ``currency`` defaults to USD. Results are in ``destinations[]``
+IATA code (or a location kgmid); ``type=1`` round trip (default); ``travel_duration=2`` one week
+(default; ``1`` = weekend trips, too short for the 3-7 night windows: the first live run kept none of
+them); ``month=0`` all months in the next 6; ``currency`` defaults to USD. Results are in ``destinations[]``
 (``destination_airport.code``, ``start_date``, ``end_date``, ``flight_price``, ``airline_code``,
 ``number_of_stops``, ``flight_duration``; extra fields such as ``hotel_price``/``link`` are ignored).
 SerpApi answers HTTP 200 with ``{"error": "Google hasn't returned any results ..."}`` for an empty
@@ -61,7 +62,7 @@ class SerpApiExplore:
         base = {
             "engine": ENDPOINT,
             "type": 1,
-            "travel_duration": 1,
+            "travel_duration": 2,
             "month": 0,
             "currency": "USD",
             "gl": "us",

@@ -172,6 +172,17 @@ def test_serpapi_rows(norm: Normalizer) -> None:
     assert norm.stats["rows_metro_attributed"] == 0
 
 
+def test_serpapi_one_week_trips_are_kept_as_flex(norm: Normalizer) -> None:
+    # travel_duration=2 ("1 week") returns Sat -> Sat trips: 7 nights, the flex window. Weekend trips
+    # (travel_duration=1) are Fri -> Sun, 2 nights, and never fit: the first live run kept none.
+    week = {"destination_airport": {"code": "AMS"}, "start_date": "2027-04-10", "end_date": "2027-04-17", "flight_price": 512}
+    weekend = {"destination_airport": {"code": "AMS"}, "start_date": "2027-04-09", "end_date": "2027-04-11", "flight_price": 389}
+    fare = norm.serpapi(week, queried_origin="EWR")
+    assert fare is not None and (fare.city, fare.nights, fare.window, fare.source) == ("AMS", 7, "flex", "serpapi_explore")
+    assert norm.serpapi(weekend, queried_origin="EWR") is None
+    assert rejected(norm) == {"duration": 1}
+
+
 def test_malformed_rows_are_counted_not_raised(norm: Normalizer) -> None:
     assert norm.tp_dates({}, queried_origin="JFK") is None
     assert norm.tp_dates({"origin": "JFK", "destination": "BCN", "price": "abc", "return_at": "2027-01-18"}, queried_origin="JFK") is None

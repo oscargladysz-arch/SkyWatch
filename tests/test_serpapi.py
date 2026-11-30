@@ -150,7 +150,7 @@ def test_calls_rotating_origins_and_merges_fares(catalog: Catalog, tmp_path: Pat
     assert [c["departure_id"] for c in fake.calls] == ["DCA", "EWR"]
     for c in fake.calls:
         assert {k: c[k] for k in ("engine", "type", "travel_duration", "month", "currency", "gl", "hl")} == {
-            "engine": "google_travel_explore", "type": "1", "travel_duration": "1", "month": "0",
+            "engine": "google_travel_explore", "type": "1", "travel_duration": "2", "month": "0",
             "currency": "USD", "gl": "us", "hl": "en",
         }
         assert c["api_key"] == KEY
