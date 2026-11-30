@@ -14,7 +14,7 @@ import pytest
 from skywatch.catalog import Catalog, load_catalog
 from skywatch.config import Secrets, Settings, load_settings
 from skywatch.ingest.pipeline import run_ingestion
-from skywatch.ingest.serpapi import rotation
+from skywatch.ingest.serpapi import diagnostics_note, rotation, trip_nights
 from skywatch.models import IngestResult
 from skywatch.telemetry import TelemetryRecorder
 
@@ -163,6 +163,9 @@ def test_calls_rotating_origins_and_merges_fares(catalog: Catalog, tmp_path: Pat
     quota = doc["providers"]["serpapi"]["quota"]
     assert (quota["used_today"], quota["used_this_month"], quota["next_origin_index"]) == (3, 12, 1)
     assert doc["current"]["stages"]["serpapi"] == {"requests": 2, "fares": 4}
+    # Why rows were dropped, so a run that keeps nothing explains itself on the telemetry page.
+    assert "SerpApi DCA+EWR: 8 destinations, 4 kept. dropped: duration 2; unmonitored 2 (United States 2). "\
+           "trip nights: 2n x2, 3n x4, 4n x2" in doc["current"]["notes"]
     assert doc["providers"]["serpapi"]["status"] == "ok"
     assert KEY not in json.dumps(doc)  # the key never reaches telemetry
 
@@ -269,3 +272,12 @@ def test_serpapi_fares_lose_ties_to_travelpayouts(catalog: Catalog, tmp_path: Pa
     ewr_bcn = [f for f in result.fares if f.key == "EWR-BCN"]
     assert len(ewr_bcn) == 1 and ewr_bcn[0].source == "travelpayouts_dates"  # same price and dates: TP wins
     assert any(f.key == "EWR-TYO" and f.source == "serpapi_explore" for f in result.fares)  # new fares still merge
+
+
+def test_trip_nights_and_diagnostics_note() -> None:
+    assert trip_nights({"start_date": "2027-04-10", "end_date": "2027-04-17"}) == 7
+    assert trip_nights({"start_date": "2027-04-10"}) is None and trip_nights({}) is None
+    note = diagnostics_note(["PHL", "IAD"], 3, 0, {"unmonitored": 3}, {"United States": 2, "Canada": 1}, {7: 3})
+    assert note == "SerpApi PHL+IAD: 3 destinations, 0 kept. dropped: unmonitored 3 (United States 2, Canada 1). trip nights: 7n x3"
+    assert diagnostics_note(["PHL"], 0, 0, {}, {}, {}) == "SerpApi PHL: 0 destinations, 0 kept"
+

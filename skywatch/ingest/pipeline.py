@@ -273,7 +273,11 @@ async def _serpapi_calls(run: _Run, key: str, allowance: int) -> ProviderStatus:
     headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
     start = run.telemetry.serpapi_next_origin_index
     plan = serp.rotation(list(run.settings.origins), start, allowance)
-    attempted = failures = fares = 0
+    attempted = failures = fares = received = 0
+    searched: list[str] = []
+    dropped: Counter[str] = Counter()
+    countries: Counter[str] = Counter()
+    nights: Counter[int] = Counter()
     async with httpx.AsyncClient(
         transport=run.transport, timeout=cfg.timeout_seconds, headers=headers, follow_redirects=True
     ) as client:
@@ -304,11 +308,26 @@ async def _serpapi_calls(run: _Run, key: str, allowance: int) -> ProviderStatus:
                 if not res.ok:
                     failures += 1
                     continue
+                searched.append(origin)
                 for row in serp.destinations(res.payload):
+                    received += 1
+                    n = serp.trip_nights(row)
+                    if n is not None:
+                        nights[n] += 1
+                    before = {k: v for k, v in run.norm.stats.items() if k.startswith("rejected_")}
                     fare = run.norm.serpapi(row, queried_origin=origin)
                     if fare is not None:
                         run.fares.append(fare)
                         fares += 1
+                        continue
+                    reason = next(
+                        (k.removeprefix("rejected_") for k, v in run.norm.stats.items()
+                         if k.startswith("rejected_") and v != before.get(k, 0)),
+                        "unknown",
+                    )
+                    dropped[reason] += 1
+                    if reason == "unmonitored":
+                        countries[str(row.get("country") or "unknown")] += 1
         except Exception as exc:  # never let a provider problem escape
             log.exception("serpapi enrichment failed")
             run.telemetry.note(f"SerpApi enrichment failed internally ({type(exc).__name__})")
@@ -316,6 +335,10 @@ async def _serpapi_calls(run: _Run, key: str, allowance: int) -> ProviderStatus:
         finally:
             run.telemetry.serpapi_next_origin_index = start + attempted
     run.telemetry.add_stage("serpapi", requests=http.requests, fares=fares)
+    if searched:
+        summary = serp.diagnostics_note(searched, received, fares, dropped, countries, nights)
+        log.info(summary)
+        run.telemetry.note(summary)
     run.counts["serpapi_requests"] += http.requests
     run.counts["fares_serpapi"] += fares
     if http.stopped:

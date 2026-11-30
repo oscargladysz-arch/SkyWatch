@@ -16,6 +16,7 @@ The quota guard itself lives in ``TelemetryRecorder`` (counters persist in ``dat
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import date
 from typing import Any
 
 from ..config import Settings
@@ -37,6 +38,41 @@ def validate(payload: Any) -> str | None:
     if destinations is not None and not isinstance(destinations, list):
         return "unexpected payload (destinations is not a list)"
     return None
+
+
+def trip_nights(row: Mapping[str, Any]) -> int | None:
+    """Nights between ``start_date`` and ``end_date`` (YYYY-MM-DD), or None when either is unusable."""
+    try:
+        return (date.fromisoformat(str(row.get("end_date"))[:10]) - date.fromisoformat(str(row.get("start_date"))[:10])).days
+    except ValueError:
+        return None
+
+
+def diagnostics_note(
+    origins: Sequence[str],
+    received: int,
+    kept: int,
+    dropped: Mapping[str, int],
+    countries: Mapping[str, int],
+    nights: Mapping[int, int],
+) -> str:
+    """One-line telemetry note: what the Explore searches returned and why rows were dropped.
+
+    ``countries`` counts the destinations dropped as unmonitored (outside the 167 nations), so a
+    run shows whether Google answered with places we never track (e.g. US cities)."""
+    ranked = lambda counts: sorted(counts.items(), key=lambda kv: (-kv[1], str(kv[0])))  # noqa: E731
+    parts = [f"SerpApi {'+'.join(origins) or '-'}: {received} destinations, {kept} kept"]
+    if dropped:
+        reasons = []
+        for reason, n in ranked(dropped):
+            text = f"{reason} {n}"
+            if reason == "unmonitored" and countries:
+                text += " (" + ", ".join(f"{c} {k}" for c, k in ranked(countries)[:5]) + ")"
+            reasons.append(text)
+        parts.append("dropped: " + "; ".join(reasons))
+    if nights:
+        parts.append("trip nights: " + ", ".join(f"{n}n x{k}" for n, k in sorted(nights.items())))
+    return ". ".join(parts)
 
 
 def destinations(payload: Any) -> list[dict[str, Any]]:
