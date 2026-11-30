@@ -1,6 +1,6 @@
 # SkyWatch: Architecture & Contracts (v1)
 
-Personal, zero-cost flight-deal observability: **6 US East Coast origins × 167 nations**, refreshed every 6 h by GitHub Actions, published as a static dashboard on GitHub Pages. This document is the **locked contract** between modules. Code must match it. Change it only deliberately, and update both sides (Python and TS) together.
+Personal, zero-cost flight-deal observability: **6 US East Coast origins × 167 nations**, refreshed hourly by GitHub Actions, published as a static dashboard on GitHub Pages. This document is the **locked contract** between modules. Code must match it. Change it only deliberately, and update both sides (Python and TS) together.
 
 **Principles.** $0 to run. No mutable binary state in git (deterministic JSON only). Every nation and route is scored the same way against its *own* history, with no regional weighting. Missing secrets or provider failures degrade gracefully: the pipeline exits 0 and the site still deploys. The pipeline never silently drops one of the 167 nations.
 
@@ -38,7 +38,7 @@ SkyWatch/
 
 Lead-owned files are shared contracts. Agents fix genuine bugs there only with minimal changes, and they report each change.
 
-## 2. Pipeline (one run, every 6 h)
+## 2. Pipeline (one run, hourly)
 
 ```
 load Settings + Secrets ─► load + validate Catalog (167 nations, 6 origins)
@@ -111,7 +111,7 @@ Async `httpx.AsyncClient`, header `X-Access-Token`, `asyncio.Semaphore(concurren
 | 1 Bulk discovery | `/aviasales/v3/get_latest_prices` | `origin={IATA}&period_type=year&one_way=false&currency=usd&limit=1000&sorting=price&show_to_affiliates=false&trip_class=0&page=N` | ≤ 12 |
 | 2 Gap-fill | `/aviasales/v3/prices_for_dates` | `origin={IATA}&destination={CITY}&one_way=false&direct=false&currency=usd&sorting=price&limit=30&market=us` | ≤ `max_requests_per_run` (360) and ≤ `time_budget_seconds` (240 s) |
 
-Pagination stops early when a page returns fewer than `limit` rows. Stage 1 and Stage 2 total at most **≈384 TP requests per run (≈1,540/day)**, which takes about 3–4 min at 120 rpm.
+Pagination stops early when a page returns fewer than `limit` rows. Stage 1 and Stage 2 total at most **≈384 TP requests per run (≈9,200/day at the hourly cadence)**, which takes about 3–4 min at 120 rpm.
 
 ### 5.2 Expected provider payloads (parse tolerantly; unknown fields ignored)
 
@@ -175,7 +175,7 @@ Runs only if `SERPAPI_KEY` is set and the mode is not dry-run. `GET serpapi.com/
 5. Rolling caps: series 180 days, telemetry 60 runs, alert ledger 30 days. Expired snapshots are deleted.
 6. The exporter rewrites `web/public/data/` fully and removes orphan `nations/*.json`.
 7. CI commits only `data/` (excluding `data/demo/`) and `web/public/data/`, once per run, with `[skip ci]`, using a shallow checkout (`fetch-depth: 1`). `.gitattributes` marks these paths `linguist-generated`.
-8. Estimated growth: state ≈ 1–4 MB and bundles ≈ 2–3 MB on disk. Compressed deltas run ≈ 30–150 KB per run, ≈ 50–150 MB per year worst case.
+8. Estimated growth: state ≈ 1–4 MB and bundles ≈ 2–3 MB on disk. Compressed deltas run ≈ 30–150 KB per run. At the hourly cadence (8,760 runs a year) that is up to ≈ 1.3 GB a year, past GitHub's recommended 1 GB for a Pages source repository, so old data commits will eventually need pruning.
 
 ### 6.2 State files (live root `data/`; demo/mock root `data/demo/`). Each file has `"schema_version":1`, `"mode":"live"|"mock"|"demo"`, `"updated_at"`
 **Live runs refuse to load a state file whose `mode` ≠ `live`.** This is the demo-pollution guard.
@@ -464,7 +464,7 @@ Other flags: `--no-alerts`, `--data-dir`, `--web-data-dir`, `--now ISO`, `--sett
 ## 12. CI/CD (A4)
 
 - **`scrape-and-deploy.yml`**:
-  - Triggers: `cron: '0 */6 * * *'` and `workflow_dispatch` (`dry_run`, `send_alerts` booleans).
+  - Triggers: `cron: '17 * * * *'` (hourly, off the top of the hour; must equal `schedule.cron` in `config/settings.yaml`) and `workflow_dispatch` (`dry_run`, `send_alerts` booleans).
   - Permissions: `contents: write`, `pages: write`, `id-token: write`. `concurrency: skywatch-scrape` (no cancel).
   - Steps: checkout (`fetch-depth: 1`) → Python 3.12 (pip cache) → `python -m skywatch.run` with secrets and `SKYWATCH_DASHBOARD_URL=https://<owner lower>.github.io/<repo>/` → commit `data/` and `web/public/data/` (if changed) with `[skip ci]`, `git pull --rebase` + push with retry → Node **24** + `npm ci` + `npm run build` in `web/` → `actions/upload-pages-artifact` → `deploy-pages` job (`environment: github-pages`).
   - A failed scrape step still deploys the previous data, and the job is then marked failed.

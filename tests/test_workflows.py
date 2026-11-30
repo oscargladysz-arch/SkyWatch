@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 import yaml
 
+from skywatch.config import load_settings
 from skywatch.paths import ROOT
 
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -89,8 +90,11 @@ def test_both_workflows_parse() -> None:
         assert doc.get("jobs")
 
 
-def test_schedule_is_every_six_hours(scrape: dict[str, Any]) -> None:
-    assert scrape["on"]["schedule"] == [{"cron": "0 */6 * * *"}]
+def test_schedule_is_hourly_and_matches_settings(scrape: dict[str, Any]) -> None:
+    assert scrape["on"]["schedule"] == [{"cron": "17 * * * *"}]
+    # The dashboard's countdown and STALE flag read the cadence from settings.yaml.
+    schedule = load_settings().schedule
+    assert (schedule.cron, schedule.cadence_hours) == ("17 * * * *", 1)
 
 
 def test_workflow_dispatch_boolean_inputs(scrape: dict[str, Any]) -> None:

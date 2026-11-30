@@ -233,7 +233,7 @@ def test_summary_settings_and_origins(bundles):
     assert summary["settings"] == {
         "origins": ["EWR", "JFK", "PHL", "IAD", "BWI", "DCA"], "nights_min": 3, "nights_max": 5, "flex_enabled": True,
         "flex_nights_min": 6, "flex_nights_max": 7, "min_baseline_days": 7, "alert_min_drop_pct": 20, "clamp_pct": 40,
-        "cadence_hours": 6, "cron": "0 */6 * * *", "dashboard_url": None,
+        "cadence_hours": 1, "cron": "17 * * * *", "dashboard_url": None,
     }
     assert [o["iata"] for o in summary["origins"]] == list(SETTINGS.origins)
     assert summary["origins"][1] == {

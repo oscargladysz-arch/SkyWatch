@@ -12,6 +12,7 @@ import pytest
 from skywatch.config import Settings, load_settings
 from skywatch.paths import DATA_DIR, SCHEMAS_DIR
 from skywatch.telemetry import TelemetryRecorder, latency_stats, load_telemetry, save_telemetry
+from skywatch.timeutil import cron_minute, iso_utc, next_cadence_run, parse_iso
 
 STARTED = datetime(2026, 11, 29, 18, 0, 7, tzinfo=UTC)
 FINISHED = STARTED + timedelta(minutes=3, seconds=41)
@@ -182,8 +183,8 @@ def test_document_shape_matches_contract(settings: Settings) -> None:
 
     assert set(doc) == TELEMETRY_KEYS and doc["schema_version"] == 1 and doc["mode"] == "live"
     assert doc["generated_at"] == "2026-11-29T18:03:48Z"
-    assert doc["schedule"] == {"cron": "0 */6 * * *", "cadence_hours": 6, "last_run_at": "2026-11-29T18:00:07Z",
-                               "next_run_at": "2026-11-30T00:00:00Z"}
+    assert doc["schedule"] == {"cron": "17 * * * *", "cadence_hours": 1, "last_run_at": "2026-11-29T18:00:07Z",
+                               "next_run_at": "2026-11-29T18:17:00Z"}
     run = doc["current"]
     assert set(run) == RUN_KEYS and doc["runs"] == [run]
     assert (run["run_id"], run["started_at"], run["finished_at"], run["duration_s"]) == (
@@ -315,3 +316,24 @@ def test_save_refuses_demo_doc_in_live_dir(settings: Settings) -> None:
     with pytest.raises(ValueError, match="live data dir"):
         save_telemetry(DATA_DIR / "telemetry.json", doc)
     assert not (DATA_DIR / "telemetry.json").exists() or json.loads((DATA_DIR / "telemetry.json").read_text())["mode"] == "live"
+
+
+# ---- schedule metadata ------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("now", "cadence", "minute", "expected"),
+    [
+        ("2026-11-29T18:00:07Z", 6, 0, "2026-11-30T00:00:00Z"),
+        ("2026-11-29T17:59:59Z", 6, 0, "2026-11-29T18:00:00Z"),
+        ("2026-11-29T18:00:07Z", 1, 17, "2026-11-29T18:17:00Z"),  # production: 17 * * * *
+        ("2026-11-29T18:17:00Z", 1, 17, "2026-11-29T19:17:00Z"),  # strictly after now
+        ("2026-11-29T23:30:00Z", 1, 17, "2026-11-30T00:17:00Z"),
+        ("2026-11-29T21:00:00Z", 5, 0, "2026-11-30T00:00:00Z"),  # */5 restarts at midnight, like cron
+    ],
+)
+def test_next_cadence_run(now: str, cadence: int, minute: int, expected: str) -> None:
+    assert iso_utc(next_cadence_run(parse_iso(now), cadence, minute)) == expected
+
+
+def test_cron_minute() -> None:
+    assert (cron_minute("17 * * * *"), cron_minute("0 */6 * * *"), cron_minute("5 3 * * *")) == (17, 0, 5)
+    assert cron_minute("*/30 * * * *") == 0 and cron_minute("") == 0 and cron_minute(None) == 0

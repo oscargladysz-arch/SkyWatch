@@ -1,12 +1,14 @@
-# SkyWatch: scrape fares every 6 h, commit state + bundles, build the dashboard, deploy to GitHub Pages.
+# SkyWatch: scrape fares every hour, commit state + bundles, build the dashboard, deploy to GitHub Pages.
 # Contract: ARCHITECTURE.md §12. Setup steps: SETUP.md.
 name: Scrape & Deploy
 
 on:
   schedule:
-    # Every 6 hours (UTC). GitHub may start scheduled runs late under load, and it disables
-    # schedules after 60 days without repository activity (see SETUP.md).
-    - cron: '0 */6 * * *'
+    # Hourly at :17 UTC; keep in sync with schedule.cron in config/settings.yaml. The odd minute
+    # avoids the top of the hour, when GitHub's scheduler is busiest and most likely to start runs
+    # late or drop them. GitHub also disables schedules after 60 days without repository activity
+    # (see SETUP.md).
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       dry_run:

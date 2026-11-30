@@ -116,7 +116,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "examples:\n"
-            "  python -m skywatch.run                     # live run (CI does this every 6 h)\n"
+            "  python -m skywatch.run                     # live run (CI does this hourly)\n"
             "  python -m skywatch.run --seed-demo         # offline demo data for `npm run dev`\n"
             "  python -m skywatch.run --mock-api          # full pipeline against a fake API\n"
             "  python -m skywatch.run --dry-run           # fetch + score, write nothing\n"

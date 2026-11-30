@@ -87,8 +87,8 @@ dashboard:
   url: null                  # env SKYWATCH_DASHBOARD_URL overrides (CI sets https://<owner>.github.io/<repo>/)
 
 schedule:
-  cron: "0 */6 * * *"
-  cadence_hours: 6
+  cron: "17 * * * *"         # hourly at :17 UTC; must match .github/workflows/scrape-and-deploy.yml
+  cadence_hours: 1
 
 telemetry:
   max_runs: 60

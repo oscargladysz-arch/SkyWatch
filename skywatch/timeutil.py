@@ -48,9 +48,19 @@ def hours_between(earlier: datetime, later: datetime) -> float:
     return (ensure_utc(later) - ensure_utc(earlier)).total_seconds() / 3600.0
 
 
-def next_cadence_run(now: datetime, cadence_hours: int = 6) -> datetime:
-    """Next nominal cron fire time for '0 */N * * *' strictly after `now` (UTC)."""
+def cron_minute(cron: str | None) -> int:
+    """Minute field of a five-field cron expression when it is a plain number, else 0."""
+    fields = (cron or "").split()
+    return int(fields[0]) % 60 if len(fields) == 5 and fields[0].isdigit() else 0
+
+
+def next_cadence_run(now: datetime, cadence_hours: int = 6, minute: int = 0) -> datetime:
+    """Next nominal fire time of cron 'M */N * * *' (N = cadence_hours, M = minute) strictly after
+    `now` (UTC). Like cron's */N, the slots restart at 00:M every day."""
     now = ensure_utc(now)
-    base = now.replace(minute=0, second=0, microsecond=0)
-    hour = (base.hour // cadence_hours + 1) * cadence_hours
-    return base.replace(hour=0) + timedelta(hours=hour)
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    for hour in range(0, 24, max(1, int(cadence_hours))):
+        slot = day + timedelta(hours=hour, minutes=minute)
+        if slot > now:
+            return slot
+    return day + timedelta(days=1, minutes=minute)

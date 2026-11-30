@@ -55,7 +55,7 @@ the repository **variable** (not secret) `SKYWATCH_DASHBOARD_URL` on the **Varia
 Go to **Actions → "Scrape & Deploy" → Run workflow**. Choose branch `main`, leave `dry_run`
 unchecked, and set `send_alerts` as you like. The run takes about 5 minutes: it scrapes, commits
 the data, builds the dashboard and deploys it to `https://<owner>.github.io/<repo>/`. After that it
-runs every 6 hours (`0 */6 * * *`, UTC). The **CI** workflow runs the tests on every push and
+runs every hour at :17 UTC (`17 * * * *`). The **CI** workflow runs the tests on every push and
 pull request.
 
 - `dry_run`: fetches and scores, but writes nothing, sends nothing and skips the commit. The site
@@ -108,10 +108,18 @@ Without `--yes`, `--reset-history` only lists what it would delete.
   Preview mode (provisional value score) in the meantime. Routes start to turn `VERIFIED` on day 8.
 - **Cron delays.** GitHub starts scheduled runs on a best-effort basis. They are often 5–30+
   minutes late and are occasionally skipped under load. The dashboard flags data as STALE after
-  12 hours without a run.
+  2 hours without a run (twice the hourly cadence).
 - **60-day rule.** GitHub disables scheduled workflows in a public repository after 60 days
   without repository activity. Don't count on the bot's data commits to reset that clock: push a
   commit now and then, or re-enable the schedule under **Actions → Scrape & Deploy → Enable
   workflow** if the Actions page warns that it was disabled.
-- **Quotas.** About 384 Travelpayouts requests per run (rate-limited to 120/min). SerpApi stays
-  at or below 6 calls a day and 180 a month.
+- **Quotas.** About 384 Travelpayouts requests per run, rate-limited to 120/min: about 9,200 a
+  day at the hourly cadence, well under Travelpayouts' per-minute limits. SerpApi stays at or
+  below 6 calls a day and 180 a month, so only the first 3 runs after midnight UTC use it.
+- **Changing the schedule.** Edit the cron in `.github/workflows/scrape-and-deploy.yml` and
+  `schedule.cron` + `cadence_hours` in `config/settings.yaml` together (a test checks they match),
+  and use a whole number of hours that divides 24. The dashboard's countdown and STALE flag
+  only understand whole-hour cadences.
+- **Repo growth.** Every run commits its data. At the hourly cadence the repo can grow by up to
+  about 1 GB a year (GitHub recommends keeping a Pages source repo under 1 GB), so old data
+  commits will eventually need pruning.

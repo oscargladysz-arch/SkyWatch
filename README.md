@@ -1,11 +1,11 @@
 # SkyWatch
 
 A personal, zero-cost flight-deal monitor. It watches round-trip economy fares from **6 US East
-Coast airports** (EWR, JFK, PHL, IAD, BWI, DCA) to **167 nations** every 6 hours. It scores every
+Coast airports** (EWR, JFK, PHL, IAD, BWI, DCA) to **167 nations** every hour. It scores every
 route against its own price history and alerts you on Telegram and/or email when a fare drops
 20 % or more below normal. The results are published as a static 3D-globe dashboard on GitHub Pages.
 
-- **Pipeline** (Python 3.12, GitHub Actions cron `0 */6 * * *`): Travelpayouts cached prices,
+- **Pipeline** (Python 3.12, GitHub Actions cron `17 * * * *`): Travelpayouts cached prices,
   with optional SerpApi enrichment → daily-lowest baselines (180 days) → VERIFIED / WARMING_UP /
   NO_DATA scoring with deal tiers → deduplicated alerts → JSON bundles.
 - **Dashboard** (`web/`: Vite, React, TypeScript, Tailwind, react-globe.gl): deal globe, a
@@ -26,7 +26,7 @@ cd web && npm ci && npm run dev                # open http://localhost:5173
 
 | Command | What it does |
 |---|---|
-| `python -m skywatch.run` | Live run (what CI runs every 6 h) |
+| `python -m skywatch.run` | Live run (what CI runs every hour) |
 | `python -m skywatch.run --dry-run` | Fetch + score; writes nothing, sends nothing |
 | `python -m skywatch.run --mock-api` | Full pipeline against an in-process fake API |
 | `python -m skywatch.run --seed-demo` | Demo history + telemetry for the dashboard |

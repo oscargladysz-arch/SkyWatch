@@ -29,7 +29,7 @@ from .config import Settings
 from .jsonio import read_json, write_json
 from .models import BundleMode, HealthStatus, ProviderStatus, RunMode
 from .paths import DATA_DIR, DEMO_DATA_DIR
-from .timeutil import ensure_utc, iso_utc, next_cadence_run
+from .timeutil import cron_minute, ensure_utc, iso_utc, next_cadence_run
 
 log = logging.getLogger(__name__)
 
@@ -492,7 +492,7 @@ class TelemetryRecorder:
                 "cron": self.settings.schedule.cron,
                 "cadence_hours": cadence,
                 "last_run_at": run_id,
-                "next_run_at": iso_utc(next_cadence_run(self.started_at, cadence)),
+                "next_run_at": iso_utc(next_cadence_run(self.started_at, cadence, cron_minute(self.settings.schedule.cron))),
             },
             "current": run,
             "runs": runs,
