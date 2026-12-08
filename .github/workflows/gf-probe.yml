@@ -1,6 +1,6 @@
-# TEMPORARY feasibility probe (branch probe/** only): which request shapes does the Google Flights
-# price-calendar call accept? One job, a dozen single requests, results written back to this
-# branch as probe/result5.json. Never touches main. Delete the branch when done.
+# TEMPORARY feasibility probe (branch probe/** only): what one polite five-minute window of the
+# Google Flights price-calendar call looks like. One job, one sequential stream, results written
+# back to this branch as probe/result6-<UTC time>.json. Never touches main. Delete the branch when done.
 name: GF probe (temporary)
 
 on:
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   probe:
-    name: Probe (request shapes)
+    name: Probe (one window)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -35,16 +35,17 @@ jobs:
 
       - name: Run probe
         run: |
-          python probe/gf_probe5.py > probe/result5.json || true
-          head -c 6000 probe/result5.json
+          out="probe/result6-$(date -u +%H%M).json"
+          python probe/gf_probe6.py > "$out" || true
+          head -c 9000 "$out"
 
       - name: Publish result
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add probe/result5.json
-          git commit --quiet -m "probe result5 [skip ci]" || exit 0
+          git add probe/result6-*.json
+          git commit --quiet -m "probe result6 [skip ci]" || exit 0
           for attempt in 1 2 3 4 5 6; do
             if git push --quiet origin "HEAD:${GITHUB_REF_NAME}"; then exit 0; fi
             sleep $((attempt * 3))
