@@ -1,0 +1,56 @@
+# TEMPORARY feasibility probe (branch probe/** only): can a GitHub-hosted runner read Google Flights
+# price calendars? Runs once per push to a probe branch, writes probe/result.json back to that
+# branch and never touches main. Delete the branch when done.
+name: GF probe (temporary)
+
+on:
+  push:
+    branches: ['probe/**']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gf-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: Probe Google Flights from a hosted runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install httpx
+        run: python -m pip install 'httpx>=0.28,<1.0'
+
+      - name: Run probe
+        run: |
+          args="$(cat probe/args.txt 2>/dev/null || true)"
+          python probe/gf_probe.py ${args} > probe/result.json || true
+          cat probe/result.json
+
+      - name: Publish result
+        run: |
+          python - <<'PY'
+          import json
+          try:
+              s = json.dumps(json.load(open('probe/result.json')), separators=(',', ':'))
+          except Exception as exc:
+              s = 'unreadable result: %r' % (exc,)
+          print('::notice title=gf-probe::' + s[:3800].replace('%', '%25'))
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add probe/result.json
+          git commit --quiet -m "probe result [skip ci]" || exit 0
+          git push --quiet origin "HEAD:${GITHUB_REF_NAME}"
