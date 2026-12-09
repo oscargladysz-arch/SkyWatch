@@ -1,5 +1,5 @@
 # TEMPORARY feasibility probe (branch probe/** only): one polite window of the Google Flights
-# price-calendar call (v9: the one-city catalog's long weekends with limits and its small airports). One job, one sequential stream, results written
+# price-calendar call (v10: answers cut short after about 22 s; the rest of the long weekends and small airports). One job, one sequential stream, results written
 # back to this branch as probe/result8-<UTC time>.json. Never touches main. Delete the branch when done.
 name: GF probe (temporary)
 
@@ -35,8 +35,8 @@ jobs:
 
       - name: Run probe
         run: |
-          out="probe/result9-$(date -u +%H%M).json"
-          python probe/gf_probe9.py > "$out" || true
+          out="probe/result10-$(date -u +%H%M).json"
+          python probe/gf_probe10.py > "$out" || true
           head -c 6000 "$out"
 
       - name: Publish result
@@ -44,8 +44,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add probe/result9-*.json
-          git commit --quiet -m "probe result9 [skip ci]" || exit 0
+          git add probe/result10-*.json
+          git commit --quiet -m "probe result10 [skip ci]" || exit 0
           for attempt in 1 2 3 4 5 6; do
             if git push --quiet origin "HEAD:${GITHUB_REF_NAME}"; then exit 0; fi
             sleep $((attempt * 3))
