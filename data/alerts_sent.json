@@ -27,9 +27,11 @@
 {"channels":["email","telegram"],"depart_date":"2027-01-30","drop_pct":56.4,"median":491.0,"price_usd":214,"return_date":"2027-02-04","route":"BWI-GUA","sent_at":"2026-12-13T17:55:27Z"},
 {"channels":["email","telegram"],"depart_date":"2027-01-30","drop_pct":51.9,"median":634.0,"price_usd":305,"return_date":"2027-02-04","route":"DCA-GUA","sent_at":"2026-12-13T17:55:27Z"},
 {"channels":["email","telegram"],"depart_date":"2027-01-30","drop_pct":52.0,"median":600.0,"price_usd":288,"return_date":"2027-02-04","route":"IAD-GUA","sent_at":"2026-12-13T17:55:27Z"},
-{"channels":["email","telegram"],"depart_date":"2026-12-21","drop_pct":38.1,"median":596.5,"price_usd":369,"return_date":"2026-12-24","route":"JFK-KIN","sent_at":"2026-12-13T17:55:27Z"}
+{"channels":["email","telegram"],"depart_date":"2026-12-21","drop_pct":38.1,"median":596.5,"price_usd":369,"return_date":"2026-12-24","route":"JFK-KIN","sent_at":"2026-12-13T17:55:27Z"},
+{"channels":["email","telegram"],"depart_date":"2027-10-05","drop_pct":21.0,"median":4563.0,"price_usd":3603,"return_date":"2027-10-08","route":"DCA-LED","sent_at":"2026-12-14T08:00:34Z"},
+{"channels":["email","telegram"],"depart_date":"2027-10-05","drop_pct":26.2,"median":1579.0,"price_usd":1166,"return_date":"2027-10-08","route":"IAD-LED","sent_at":"2026-12-14T08:00:34Z"}
 ],
 "mode":"live",
 "schema_version":1,
-"updated_at":"2026-12-13T17:55:27Z"
+"updated_at":"2026-12-14T08:00:34Z"
 }
