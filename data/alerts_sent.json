@@ -74,9 +74,15 @@
 {"channels":["email","telegram"],"depart_date":"2027-01-30","drop_pct":20.6,"median":491.0,"price_usd":390,"return_date":"2027-02-04","route":"BWI-GUA","sent_at":"2026-12-19T22:14:55Z"},
 {"channels":["email","telegram"],"depart_date":"2027-03-15","drop_pct":32.7,"median":672.0,"price_usd":452,"return_date":"2027-03-20","route":"EWR-GUA","sent_at":"2026-12-19T22:14:55Z"},
 {"channels":["email","telegram"],"depart_date":"2027-01-30","drop_pct":20.8,"median":600.0,"price_usd":475,"return_date":"2027-02-04","route":"IAD-GUA","sent_at":"2026-12-19T22:14:55Z"},
-{"channels":["email","telegram"],"depart_date":"2027-01-29","drop_pct":20.9,"median":684.0,"price_usd":541,"return_date":"2027-02-02","route":"JFK-POS","sent_at":"2026-12-19T22:14:55Z"}
+{"channels":["email","telegram"],"depart_date":"2027-01-29","drop_pct":20.9,"median":684.0,"price_usd":541,"return_date":"2027-02-02","route":"JFK-POS","sent_at":"2026-12-19T22:14:55Z"},
+{"channels":["email","telegram"],"depart_date":"2027-02-01","drop_pct":45.4,"median":2374.0,"price_usd":1296,"return_date":"2027-02-04","route":"BWI-ISB","sent_at":"2026-12-20T01:07:35Z"},
+{"channels":["email","telegram"],"depart_date":"2027-08-01","drop_pct":49.6,"median":2411.0,"price_usd":1216,"return_date":"2027-08-04","route":"DCA-EVN","sent_at":"2026-12-20T01:07:35Z"},
+{"channels":["email","telegram"],"depart_date":"2027-02-01","drop_pct":35.1,"median":1730.0,"price_usd":1122,"return_date":"2027-02-04","route":"EWR-LHE","sent_at":"2026-12-20T01:07:35Z"},
+{"channels":["email","telegram"],"depart_date":"2027-02-01","drop_pct":48.8,"median":1630.0,"price_usd":835,"return_date":"2027-02-04","route":"IAD-EVN","sent_at":"2026-12-20T01:07:35Z"},
+{"channels":["email","telegram"],"depart_date":"2027-02-01","drop_pct":37.1,"median":1455.0,"price_usd":915,"return_date":"2027-02-04","route":"IAD-ISB","sent_at":"2026-12-20T01:07:35Z"},
+{"channels":["email","telegram"],"depart_date":"2027-04-01","drop_pct":22.4,"median":1180.0,"price_usd":916,"return_date":"2027-04-04","route":"JFK-LHE","sent_at":"2026-12-20T01:07:35Z"}
 ],
 "mode":"live",
 "schema_version":1,
-"updated_at":"2026-12-19T22:14:55Z"
+"updated_at":"2026-12-20T01:07:35Z"
 }
