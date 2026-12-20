@@ -80,9 +80,15 @@
 {"channels":["email","telegram"],"depart_date":"2027-02-01","drop_pct":35.1,"median":1730.0,"price_usd":1122,"return_date":"2027-02-04","route":"EWR-LHE","sent_at":"2026-12-20T01:07:35Z"},
 {"channels":["email","telegram"],"depart_date":"2027-02-01","drop_pct":48.8,"median":1630.0,"price_usd":835,"return_date":"2027-02-04","route":"IAD-EVN","sent_at":"2026-12-20T01:07:35Z"},
 {"channels":["email","telegram"],"depart_date":"2027-02-01","drop_pct":37.1,"median":1455.0,"price_usd":915,"return_date":"2027-02-04","route":"IAD-ISB","sent_at":"2026-12-20T01:07:35Z"},
-{"channels":["email","telegram"],"depart_date":"2027-04-01","drop_pct":22.4,"median":1180.0,"price_usd":916,"return_date":"2027-04-04","route":"JFK-LHE","sent_at":"2026-12-20T01:07:35Z"}
+{"channels":["email","telegram"],"depart_date":"2027-04-01","drop_pct":22.4,"median":1180.0,"price_usd":916,"return_date":"2027-04-04","route":"JFK-LHE","sent_at":"2026-12-20T01:07:35Z"},
+{"channels":["email","telegram"],"depart_date":"2027-01-11","drop_pct":53.9,"median":1342.0,"price_usd":619,"return_date":"2027-01-15","route":"BWI-AMS","sent_at":"2026-12-20T06:30:03Z"},
+{"channels":["email","telegram"],"depart_date":"2027-01-31","drop_pct":22.8,"median":1612.0,"price_usd":1245,"return_date":"2027-02-05","route":"BWI-SGN","sent_at":"2026-12-20T06:30:03Z"},
+{"channels":["email","telegram"],"depart_date":"2027-01-11","drop_pct":52.2,"median":1208.0,"price_usd":577,"return_date":"2027-01-16","route":"BWI-ZRH","sent_at":"2026-12-20T06:30:03Z"},
+{"channels":["email","telegram"],"depart_date":"2027-01-31","drop_pct":23.0,"median":1608.5,"price_usd":1238,"return_date":"2027-02-05","route":"DCA-SGN","sent_at":"2026-12-20T06:30:03Z"},
+{"channels":["email","telegram"],"depart_date":"2027-01-31","drop_pct":35.2,"median":1037.0,"price_usd":672,"return_date":"2027-02-05","route":"EWR-BEG","sent_at":"2026-12-20T06:30:03Z"},
+{"channels":["email","telegram"],"depart_date":"2027-01-31","drop_pct":31.3,"median":1522.0,"price_usd":1045,"return_date":"2027-02-05","route":"IAD-SGN","sent_at":"2026-12-20T06:30:03Z"}
 ],
 "mode":"live",
 "schema_version":1,
-"updated_at":"2026-12-20T01:07:35Z"
+"updated_at":"2026-12-20T06:30:03Z"
 }
