@@ -5,8 +5,9 @@
 * SMTP: port 465 uses implicit TLS (``SMTP_SSL``); any other port uses STARTTLS (default 587).
   Sender = ``SMTP_FROM`` or ``SMTP_USER``.
 
-If Resend is configured but fails and SMTP is also configured, SMTP is tried. Credentials are
-never logged. Transports, ``sleep`` and the SMTP factory are injectable for offline tests.
+If Resend is configured but fails and SMTP is also configured, SMTP is tried. Credentials and
+addresses are never logged. Transports, ``sleep`` and the SMTP factory are injectable for offline
+tests.
 """
 
 from __future__ import annotations
@@ -41,6 +42,8 @@ USER_AGENT = "SkyWatch/1.0 (+flight-deal monitor)"
 #: ``factory(host, port, use_ssl, timeout)`` -> an ``smtplib.SMTP``-like object.
 SmtpFactory = Callable[[str, int, bool, float], Any]
 
+_ADDRESS = re.compile(r"[^\s@<>()'\",;:]+@[^\s@<>()'\",;:]+")
+
 
 @dataclass(frozen=True, slots=True)
 class EmailResult:
@@ -52,6 +55,11 @@ class EmailResult:
 def parse_recipients(value: str | None) -> list[str]:
     """Split ``ALERT_EMAIL_TO`` on commas/semicolons."""
     return [p.strip() for p in re.split(r"[,;]", value or "") if p.strip()]
+
+
+def _redact(text: str, credential: str) -> str:
+    """A server's error text as it may be logged: the server can repeat the credential and the owner's address."""
+    return _ADDRESS.sub("***", text.replace(credential, "***") if credential else text)
 
 
 def default_smtp_factory(host: str, port: int, use_ssl: bool, timeout: float) -> smtplib.SMTP:
@@ -116,7 +124,7 @@ def send_via_resend(
                 message = body.get("message") if isinstance(body, dict) else None
             except ValueError:
                 message = None
-            error = f"HTTP {resp.status_code}: {message or resp.reason_phrase or 'error'}"
+            error = f"HTTP {resp.status_code}: {_redact(str(message or resp.reason_phrase or 'error'), api_key)}"
             if resp.status_code == 429 or resp.status_code >= 500:
                 if last:
                     return False, error
@@ -153,8 +161,7 @@ def send_via_smtp(
         server.send_message(build_mime(content, sender=sender, to=to))
         return True, None
     except (smtplib.SMTPException, OSError) as exc:
-        detail = str(exc).replace(password, "***") if password else str(exc)
-        return False, f"{type(exc).__name__}: {detail[:200]}"
+        return False, f"{type(exc).__name__}: {_redact(str(exc), password)[:200]}"
     finally:
         if server is not None:
             try:

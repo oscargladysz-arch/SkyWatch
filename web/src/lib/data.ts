@@ -1,24 +1,36 @@
 /**
- * Data layer (ARCHITECTURE.md §10): summary.json + telemetry.json load at startup and
+ * Data layer (ARCHITECTURE.md §10.1): summary.json + telemetry.json load at startup and
  * refresh every 10 minutes with a cache-busting query param. Nation bundles load lazily
- * and are cached per export (keyed by summary.generated_at).
+ * and are cached per export (keyed by summary.generated_at). Every file must be a JSON
+ * object with schema_version 2; anything else fails with a DataError whose kind picks the page state.
  */
 import { useCallback, useEffect, useState } from 'react'
 import type { NationBundle, SummaryBundle, TelemetryDoc } from '../types/bundles'
 
 export const REFRESH_MS = 10 * 60 * 1000
 
+/** The schema_version of every file this dashboard reads (§9). */
+const SCHEMA_VERSION = 2
+
 /** Base URL of the exported bundles; relative so the site works under any Pages path. */
 export const DATA_BASE = `${import.meta.env.BASE_URL}data/`
 
+/**
+ * Why a file could not be used: missing (HTTP 404), upgrade (another schema_version), http (another
+ * HTTP error), network (no answer) or json (not a JSON object).
+ */
+export type DataErrorKind = 'missing' | 'upgrade' | 'http' | 'network' | 'json'
+
 export class DataError extends Error {
   readonly path: string
+  readonly kind: DataErrorKind
   readonly status: number | null
 
-  constructor(path: string, status: number | null, message: string) {
+  constructor(path: string, kind: DataErrorKind, status: number | null, message: string) {
     super(message)
     this.name = 'DataError'
     this.path = path
+    this.kind = kind
     this.status = status
   }
 }
@@ -28,20 +40,39 @@ export function dataUrl(path: string, version?: string | number | null): string 
   return version === undefined || version === null ? url : `${url}?v=${encodeURIComponent(String(version))}`
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError'
+}
+
+/** Fetch a data file and check it: a JSON object whose schema_version is 2. An abort rethrows the AbortError. */
 export async function fetchJson<T>(path: string, version?: string | number | null, signal?: AbortSignal): Promise<T> {
   let res: Response
   try {
     res = await fetch(dataUrl(path, version), { signal, cache: 'no-cache' })
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') throw err
-    throw new DataError(path, null, `Network error while loading ${path}`)
+    if (isAbortError(err)) throw err
+    throw new DataError(path, 'network', null, `Network error while loading ${path}`)
   }
-  if (!res.ok) throw new DataError(path, res.status, `Loading ${path} failed with HTTP ${res.status}`)
+  if (!res.ok) {
+    const kind = res.status === 404 ? 'missing' : 'http'
+    throw new DataError(path, kind, res.status, `Loading ${path} failed with HTTP ${res.status}`)
+  }
+  let body: unknown
   try {
-    return (await res.json()) as T
-  } catch {
-    throw new DataError(path, res.status, `${path} is not valid JSON`)
+    body = await res.json()
+  } catch (err) {
+    if (isAbortError(err)) throw err
+    throw new DataError(path, 'json', res.status, `${path} is not valid JSON`)
   }
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new DataError(path, 'json', res.status, `${path} is not a JSON object`)
+  }
+  const found: unknown = (body as { schema_version?: unknown }).schema_version
+  if (found !== SCHEMA_VERSION) {
+    const what = found === undefined ? 'no schema_version' : `schema_version ${JSON.stringify(found)}`
+    throw new DataError(path, 'upgrade', res.status, `${path} has ${what}; this dashboard reads version ${SCHEMA_VERSION}`)
+  }
+  return body as T
 }
 
 export interface DashboardData {
@@ -59,14 +90,7 @@ export interface DashboardData {
 
 function asDataError(path: string, err: unknown): DataError {
   if (err instanceof DataError) return err
-  return new DataError(path, null, err instanceof Error ? err.message : `Could not load ${path}`)
-}
-
-interface LoadResult {
-  token: number
-  at: number
-  summary: PromiseSettledResult<SummaryBundle>
-  telemetry: PromiseSettledResult<TelemetryDoc>
+  return new DataError(path, 'network', null, err instanceof Error ? err.message : `Could not load ${path}`)
 }
 
 export function useDashboardData(refreshMs: number = REFRESH_MS): DashboardData {
@@ -75,34 +99,39 @@ export function useDashboardData(refreshMs: number = REFRESH_MS): DashboardData 
   const [summaryError, setSummaryError] = useState<DataError | null>(null)
   const [telemetryError, setTelemetryError] = useState<DataError | null>(null)
   const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null)
-  // Each reload bumps `token`; `settled` records the last token whose fetch finished.
+  // Each reload bumps `token`; `settled` records the last token for which both files were answered.
   const [token, setToken] = useState(0)
   const [settled, setSettled] = useState(-1)
 
   useEffect(() => {
     const controller = new AbortController()
+    const { signal } = controller
     const bust = Date.now()
-    void Promise.allSettled([
-      fetchJson<SummaryBundle>('summary.json', bust, controller.signal),
-      fetchJson<TelemetryDoc>('telemetry.json', bust, controller.signal),
-    ]).then(([s, t]): void => {
-      if (controller.signal.aborted) return
-      const result: LoadResult = { token, at: Date.now(), summary: s, telemetry: t }
-      // Keep the previous data on screen when a refresh fails ("refetch keeps the frame").
-      if (result.summary.status === 'fulfilled') {
-        setSummary(result.summary.value)
-        setSummaryError(null)
-      } else {
-        setSummaryError(asDataError('summary.json', result.summary.reason))
-      }
-      if (result.telemetry.status === 'fulfilled') {
-        setTelemetry(result.telemetry.value)
-        setTelemetryError(null)
-      } else {
-        setTelemetryError(asDataError('telemetry.json', result.telemetry.reason))
-      }
-      setLastLoadedAt(result.at)
-      setSettled(result.token)
+    // Each file counts as soon as it is answered, so a slow telemetry.json does not hold back the prices. A failed
+    // refresh keeps the previous data on screen; the error's kind tells App which state to show.
+    const summaryDone = fetchJson<SummaryBundle>('summary.json', bust, signal)
+      .then(
+        (value): [SummaryBundle | null, DataError | null] => [value, null],
+        (err: unknown): [SummaryBundle | null, DataError | null] => [null, asDataError('summary.json', err)],
+      )
+      .then(([value, error]) => {
+        if (signal.aborted) return
+        if (value !== null) setSummary(value)
+        setSummaryError(error)
+        setLastLoadedAt(Date.now())
+      })
+    const telemetryDone = fetchJson<TelemetryDoc>('telemetry.json', bust, signal)
+      .then(
+        (value): [TelemetryDoc | null, DataError | null] => [value, null],
+        (err: unknown): [TelemetryDoc | null, DataError | null] => [null, asDataError('telemetry.json', err)],
+      )
+      .then(([value, error]) => {
+        if (signal.aborted) return
+        if (value !== null) setTelemetry(value)
+        setTelemetryError(error)
+      })
+    void Promise.all([summaryDone, telemetryDone]).then(() => {
+      if (!signal.aborted) setSettled(token)
     })
     return () => controller.abort()
   }, [token])
@@ -119,7 +148,7 @@ export function useDashboardData(refreshMs: number = REFRESH_MS): DashboardData 
     telemetry,
     summaryError,
     telemetryError,
-    loading: settled === -1,
+    loading: lastLoadedAt === null,
     refreshing: settled !== token,
     lastLoadedAt,
     reload,

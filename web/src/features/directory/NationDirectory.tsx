@@ -1,15 +1,34 @@
 import { AlertTriangle, MapPinned, Search, X } from 'lucide-react'
 import { type KeyboardEvent, type RefObject, memo, useCallback, useMemo, useRef, useState } from 'react'
-import type { GlobePoint, NationSummary } from '../../types/bundles'
-import { DeltaPill, NoDataPill, OriginBadge, WarmingPill } from '../../components/ui'
-import { DEFAULT_QUERY, type DirectoryQuery, SORT_KEYS, STATUS_FILTERS, type SortKey, type StatusFilter, buildSearchIndex, queryNations, regionsOf } from '../../lib/directory'
-import { nationPill, routeColor, warmupText } from '../../lib/deals'
-import { formatPriceDeltaPrecise, formatUsd } from '../../lib/format'
+import type { GlobeArc, GlobePoint, NationSummary, TripRef, TripType } from '../../types/bundles'
+import { DeltaPill, NoDataPill, WarmingPill } from '../../components/ui'
+import {
+  DEFAULT_QUERY,
+  type DirectoryQuery,
+  SORT_KEYS,
+  STATUS_FILTERS,
+  type SortKey,
+  type StatusFilter,
+  buildSearchIndex,
+  directoryRows,
+  eligibleTripsByNation,
+  regionsOf,
+  tripsByNation,
+} from '../../lib/directory'
+import { tripColor, warmupText, warmupTitle } from '../../lib/deals'
+import { formatAge, formatAgeShort, formatUsd, roundAway } from '../../lib/format'
+import { useNow } from '../../lib/hooks'
 import { cx } from '../../lib/status'
+
+/** The ages of the prices count from a clock that ticks once a minute. */
+const CLOCK_MS = 60_000
 
 interface NationDirectoryProps {
   nations: readonly NationSummary[]
   points: readonly GlobePoint[]
+  arcs: readonly GlobeArc[]
+  /** The trip types with an active slot, labelled from the bundle: the choices of the "Trip type" filter. */
+  tripTypes: readonly { trip: TripType; label: string }[]
   requiredDays: number
   query: DirectoryQuery
   onQueryChange: (q: DirectoryQuery) => void
@@ -17,40 +36,61 @@ interface NationDirectoryProps {
   searchRef?: RefObject<HTMLInputElement | null>
 }
 
-function rowLabel(n: NationSummary, requiredDays: number): string {
-  const parts = [`${n.name} (${n.iso2})`, `${n.city_count} monitored ${n.city_count === 1 ? 'city' : 'cities'}`]
-  if (n.cheapest) parts.push(`cheapest ${formatUsd(n.cheapest.price_usd)} from ${n.cheapest.origin}`)
-  const kind = nationPill(n)
-  if (kind === 'deal' && n.best_deal?.drop_pct !== null && n.best_deal) {
-    parts.push(`best deal ${formatPriceDeltaPrecise(n.best_deal.drop_pct ?? 0)} versus median from ${n.best_deal.origin}`)
-  } else if (kind === 'warming') {
-    parts.push(warmupText(n.warmup_days, requiredDays))
-  } else {
-    parts.push('no current fares')
+/** "26% below usual", "12% above usual", or "warming up 2/3 days". */
+function verdictText(t: TripRef, requiredDays: number): string {
+  const drop = t.scores.drop_pct
+  if (t.status === 'VERIFIED' && drop !== null) {
+    const pct = roundAway(Math.abs(drop))
+    if (pct === 0) return 'at the usual price'
+    return `${pct}% ${drop > 0 ? 'below' : 'above'} usual`
   }
-  if (n.is_gateway) parts.push('served via a gateway airport')
-  if (n.restricted) parts.push('restricted')
-  return parts.join(', ')
+  const text = warmupText(t.sample_days, requiredDays)
+  return text.charAt(0).toLowerCase() + text.slice(1)
+}
+
+/** "{Nation}, {City}: {label}, ${price}, 26% below usual, checked 3 days ago" or "{Nation}, {City}: no price" (§10.6). */
+function rowLabel(n: NationSummary, trip: TripRef | null, city: string | null, requiredDays: number, age: string): string {
+  const who = city ? `${n.name}, ${city}` : n.name
+  if (!trip) return `${who}: no price`
+  return `${who}: ${trip.label}, ${formatUsd(trip.price_usd)}, ${verdictText(trip, requiredDays)}, checked ${age}`
+}
+
+function TripPill({ trip, requiredDays }: { trip: TripRef | null; requiredDays: number }) {
+  if (!trip) return <NoDataPill>No price</NoDataPill>
+  if (trip.status === 'VERIFIED' && trip.scores.drop_pct !== null) {
+    return <DeltaPill dropPct={trip.scores.drop_pct} color={tripColor(trip, 'deal')} />
+  }
+  return <WarmingPill title={warmupTitle(requiredDays)}>{warmupText(trip.sample_days, requiredDays)}</WarmingPill>
 }
 
 const NationRow = memo(function NationRow({
   nation: n,
+  trip,
+  onlyCity,
   selected,
   tabbable,
   requiredDays,
+  age,
+  ageShort,
   registerRef,
   onRowFocus,
   onRowKeyDown,
 }: {
   nation: NationSummary
+  /** The trip the row shows under the current trip filter. */
+  trip: TripRef | null
+  /** The name of the nation's city when it has exactly one. */
+  onlyCity: string | null
   selected: boolean
   tabbable: boolean
   requiredDays: number
+  /** The age of the trip's price, "3 days ago" and "3d ago": texts, so a tick of the clock re-renders only the rows that change. */
+  age: string
+  ageShort: string
   registerRef: (iso2: string, el: HTMLAnchorElement | null) => void
   onRowFocus: (iso2: string) => void
   onRowKeyDown: (e: KeyboardEvent<HTMLAnchorElement>, iso2: string) => void
 }) {
-  const kind = nationPill(n)
   return (
     <li className="cv-auto" data-testid={`nation-row-${n.iso2}`} data-iso2={n.iso2}>
       <a
@@ -58,7 +98,7 @@ const NationRow = memo(function NationRow({
         href={`#nation/${n.iso2}`}
         tabIndex={tabbable ? 0 : -1}
         aria-current={selected ? 'true' : undefined}
-        aria-label={rowLabel(n, requiredDays)}
+        aria-label={rowLabel(n, trip, trip?.city_name ?? onlyCity, requiredDays, age)}
         onFocus={() => onRowFocus(n.iso2)}
         onKeyDown={(e) => onRowKeyDown(e, n.iso2)}
         className={cx(
@@ -75,20 +115,19 @@ const NationRow = memo(function NationRow({
               <AlertTriangle className="size-3.5 text-caution" strokeWidth={2.25} />
             </span>
           )}
-          {kind === 'deal' && n.best_deal && (
-            <DeltaPill dropPct={n.best_deal.drop_pct ?? 0} color={routeColor(n.best_deal)} />
-          )}
-          {kind === 'warming' && <WarmingPill>{warmupText(n.warmup_days, requiredDays, true)}</WarmingPill>}
-          {kind === 'nodata' && <NoDataPill />}
+          <TripPill trip={trip} requiredDays={requiredDays} />
         </span>
         <span className="mt-1 flex items-center gap-3 text-2xs text-ink-2">
-          <span className="w-14 shrink-0">
-            {n.city_count} {n.city_count === 1 ? 'city' : 'cities'}
-          </span>
-          <span className="num w-[4.5rem] shrink-0 text-right text-xs text-ink">{formatUsd(n.cheapest?.price_usd)}</span>
-          {n.best_origin ? <OriginBadge code={n.best_origin} title="Best origin airport" /> : <span className="text-ink-3">no fares</span>}
+          {onlyCity && <span className="max-w-[7rem] shrink-0 truncate">{onlyCity}</span>}
+          <span className="min-w-0 flex-1 truncate text-ink-3">{trip?.label}</span>
+          {trip && (
+            <span className="shrink-0 text-ink-3" title={`Checked ${age}`}>
+              {ageShort}
+            </span>
+          )}
+          {trip && <span className="num shrink-0 text-xs text-ink">{formatUsd(trip.price_usd)}</span>}
           {n.is_gateway && (
-            <span className="ml-auto inline-flex items-center gap-1 text-ink-3" title={n.gateway_note ?? undefined}>
+            <span className="inline-flex shrink-0 items-center gap-1 text-ink-3" title={n.gateway_note ?? undefined}>
               <MapPinned aria-hidden className="size-3" /> gateway
             </span>
           )}
@@ -127,10 +166,16 @@ function Select<T extends string>({
   )
 }
 
-export function NationDirectory({ nations, points, requiredDays, query, onQueryChange, selectedIso, searchRef }: NationDirectoryProps) {
+export function NationDirectory({ nations, points, arcs, tripTypes, requiredDays, query, onQueryChange, selectedIso, searchRef }: NationDirectoryProps) {
   const index = useMemo(() => buildSearchIndex(nations, points), [nations, points])
+  const trips = useMemo(() => tripsByNation(arcs), [arcs])
+  const eligibility = useMemo(() => eligibleTripsByNation(points), [points])
+  const cityNames = useMemo(() => new Map(points.map((p) => [p.city, p.city_name])), [points])
   const regions = useMemo(() => regionsOf(nations), [nations])
-  const rows = useMemo(() => queryNations(nations, query, index), [nations, query, index])
+  // A trip type whose last slot closed while the page was open counts as "All trip types", as on the globe.
+  const trip = query.trip !== 'all' && tripTypes.some((t) => t.trip === query.trip) ? query.trip : 'all'
+  const rows = useMemo(() => directoryRows(nations, trips, { ...query, trip }, index, eligibility), [nations, trips, query, trip, index, eligibility])
+  const nowMs = useNow(CLOCK_MS)
   const [focusIso, setFocusIso] = useState<string | null>(null)
   const refs = useRef(new Map<string, HTMLAnchorElement>())
 
@@ -141,14 +186,14 @@ export function NationDirectory({ nations, points, requiredDays, query, onQueryC
 
   // Roving tabindex: one row is in the tab order (focused, else selected, else first visible).
   const tabbableIso =
-    (focusIso && rows.some((r) => r.iso2 === focusIso) && focusIso) ||
-    (selectedIso && rows.some((r) => r.iso2 === selectedIso) && selectedIso) ||
-    rows[0]?.iso2 ||
+    (focusIso && rows.some((r) => r.nation.iso2 === focusIso) && focusIso) ||
+    (selectedIso && rows.some((r) => r.nation.iso2 === selectedIso) && selectedIso) ||
+    rows[0]?.nation.iso2 ||
     null
 
   const moveFocus = useCallback(
     (to: number) => {
-      const target = rows[Math.max(0, Math.min(rows.length - 1, to))]
+      const target = rows[Math.max(0, Math.min(rows.length - 1, to))]?.nation
       if (!target) return
       setFocusIso(target.iso2)
       refs.current.get(target.iso2)?.focus()
@@ -159,7 +204,7 @@ export function NationDirectory({ nations, points, requiredDays, query, onQueryC
   // Arrow keys / Home / End / PageUp / PageDown move through the list (roving tabindex).
   const onRowKeyDown = useCallback(
     (e: KeyboardEvent<HTMLAnchorElement>, iso2: string) => {
-      const current = rows.findIndex((r) => r.iso2 === iso2)
+      const current = rows.findIndex((r) => r.nation.iso2 === iso2)
       const keys: Record<string, number> = {
         ArrowDown: current + 1,
         ArrowUp: current - 1,
@@ -176,23 +221,26 @@ export function NationDirectory({ nations, points, requiredDays, query, onQueryC
     [rows, moveFocus],
   )
 
-  const filtered = query.search !== '' || query.region !== 'all' || query.status !== 'all'
   const set = (patch: Partial<DirectoryQuery>) => onQueryChange({ ...query, ...patch })
+  const tripOptions: Array<{ value: DirectoryQuery['trip']; label: string }> = [
+    { value: 'all', label: 'All trip types' },
+    ...tripTypes.map((t) => ({ value: t.trip, label: t.label })),
+  ]
 
   return (
     <section aria-labelledby="directory-title" className="flex min-h-0 flex-1 flex-col">
       <div className="border-b border-line px-4 pt-3 pb-3">
         <div className="mb-2.5 flex items-baseline justify-between gap-2">
           <h2 id="directory-title" className="text-sm font-bold text-ink">
-            Tracked nations
+            Nations
           </h2>
           <p className="num text-2xs text-ink-3" aria-live="polite">
-            {rows.length === nations.length ? `${nations.length} nations` : `${rows.length} of ${nations.length} shown`}
+            {rows.length} of {nations.length}
           </p>
         </div>
         <div role="search" className="space-y-2">
           <label className="relative block">
-            <span className="sr-only">Search nations, cities or codes</span>
+            <span className="sr-only">Search nation, city or code</span>
             <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-3" />
             <input
               ref={searchRef}
@@ -205,7 +253,7 @@ export function NationDirectory({ nations, points, requiredDays, query, onQueryC
                   moveFocus(0)
                 }
               }}
-              placeholder="Nation, city or code  ( / )"
+              placeholder="Search nation, city or code"
               autoComplete="off"
               spellCheck={false}
               className="h-8 w-full rounded border border-line bg-obsidian pr-8 pl-8 text-xs text-ink placeholder:text-ink-3 hover:border-line-strong"
@@ -221,13 +269,14 @@ export function NationDirectory({ nations, points, requiredDays, query, onQueryC
               </button>
             )}
           </label>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             <Select<string>
               label="Region"
               value={query.region}
               options={[{ value: 'all', label: 'All regions' }, ...regions.map((r) => ({ value: r, label: r }))]}
               onChange={(region) => set({ region })}
             />
+            <Select<DirectoryQuery['trip']> label="Trip type" value={trip} options={tripOptions} onChange={(value) => set({ trip: value })} />
             <Select<StatusFilter> label="Status" value={query.status} options={STATUS_FILTERS} onChange={(status) => set({ status })} />
             <Select<SortKey> label="Sort" value={query.sort} options={SORT_KEYS} onChange={(sort) => set({ sort })} />
           </div>
@@ -236,26 +285,28 @@ export function NationDirectory({ nations, points, requiredDays, query, onQueryC
 
       {rows.length === 0 ? (
         <div className="px-4 py-8 text-xs text-ink-2">
-          <p>No tracked nation matches these filters.</p>
-          {filtered && (
-            <button
-              type="button"
-              onClick={() => onQueryChange({ ...DEFAULT_QUERY, sort: query.sort })}
-              className="mt-2 rounded border border-line-strong px-2 py-1 text-ink hover:border-ink-3"
-            >
-              Clear filters
-            </button>
-          )}
+          <p>No nation matches these filters.</p>
+          <button
+            type="button"
+            onClick={() => onQueryChange({ ...DEFAULT_QUERY, sort: query.sort })}
+            className="mt-2 rounded border border-line-strong px-2 py-1 text-ink hover:border-ink-3"
+          >
+            Clear filters
+          </button>
         </div>
       ) : (
         <ul aria-label="Nations" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          {rows.map((n) => (
+          {rows.map(({ nation: n, trip: shown }) => (
             <NationRow
               key={n.iso2}
               nation={n}
+              trip={shown}
+              onlyCity={n.city_count === 1 ? (cityNames.get(n.cities[0]) ?? null) : null}
               selected={n.iso2 === selectedIso}
               tabbable={n.iso2 === tabbableIso}
               requiredDays={requiredDays}
+              age={formatAge(shown?.observed_at, nowMs)}
+              ageShort={formatAgeShort(shown?.observed_at, nowMs)}
               registerRef={registerRef}
               onRowFocus={setFocusIso}
               onRowKeyDown={onRowKeyDown}

@@ -1,384 +1,414 @@
-"""SkyWatch command line: ``python -m skywatch.run`` (ARCHITECTURE.md §11, §13).
+"""The SkyWatch command line, ``python -m skywatch.run`` (ARCHITECTURE.md §2, §11).
 
-Modes (mutually exclusive):
+The modes are mutually exclusive:
 
-  (default)          live: Travelpayouts (+ SerpApi) -> data/ -> web/public/data (mode "live") -> alerts
-  --dry-run          fetch (Travelpayouts only) + score against the live state; writes nothing,
-                     sends nothing, prints a summary
-  --mock-api         the full live code path against an in-process fake API (no network);
-                     state in data/demo/mock/ (accumulates), bundles mode "mock", no real alerts
-  --seed-demo        synthetic 45-day history + 30 telemetry runs (no network); state in
-                     data/demo/seed/ (wiped and regenerated), bundles mode "demo"
-  --reset-history    delete the live state files (or, with --demo, the demo/mock ones); needs --yes
+* live (no mode flag): asks the real source for fares when the live guard is open (§5.7), writes the state
+  under ``data/`` and the bundles under ``web/public/data/``, and sends alerts when their secrets are set.
+* ``--dry-run``: the same searches and scoring against the live state; writes no file and sends no alert.
+* ``--mock-api``: the live code path against the in-process fake source in simulated time; state under
+  ``data/demo/mock/``, bundles of mode ``mock``, no alert.
+* ``--seed-demo``: replays simulated runs into ``data/demo/seed/`` and exports bundles of mode ``demo``.
+* ``--reset-history``: deletes the state files of ``data/``, or with ``--demo`` every state file under
+  ``data/demo/``; it needs ``--yes``.
 
-Run order (§13): settings -> catalog.validate -> TelemetryRecorder(previous) -> run_ingestion ->
-process_run -> telemetry.finalize -> save_telemetry (unless dry-run) -> export_bundles (unless dry-run).
-
-Exit codes: 0 = success, including graceful degradation (missing secrets, provider failures);
-1 = internal error (an ERROR run is still recorded and bundles exported, best effort);
-2 = usage error, or refused by a safety guard (nothing written).
+With ``--if-due`` a live run or a dry run first asks the cadence gate (§11.1). Both append ``ran=true`` or
+``ran=false`` to the file named by ``GITHUB_OUTPUT``. Exit codes: 0 when the run finished, also after a graceful
+degradation and when the gate found the run not due; 1 after an internal error, when the run is still recorded as
+an ``ERROR`` run and bundles are exported from the stored state where possible; 2 for a usage error or a guard
+refusal, when nothing under the data and web directories is written.
 """
 
 from __future__ import annotations
 
 import argparse
-import asyncio
 import logging
+import os
 import sys
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from .catalog import Catalog, load_catalog
 from .config import Secrets, Settings, load_settings
-from .jsonio import read_json
+from .engine import CHANNELS, EngineResult, Notifier, process_run
+from .export import export_bundles
+from .history.baselines import load_baselines
+from .history.offers import load_offers
+from .history.statefile import StateFileError, load_state_doc
+from .ingest.kiwi import PROVIDER_NAME
+from .ingest.pipeline import run_ingestion
 from .models import BundleMode, IngestResult, RunMode
 from .paths import DATA_DIR, DEMO_DATA_DIR, WEB_DATA_DIR, is_live_data_dir, state_paths
-from .timeutil import ensure_utc, iso_utc, parse_iso, utcnow
+from .telemetry import TelemetryRecorder, bundle_mode_for, last_counting_start, load_telemetry, save_telemetry
+from .timeutil import due_from, ensure_utc, iso_utc, parse_iso, utcnow
+from .words import plural
+
+if TYPE_CHECKING:
+    import httpx
 
 log = logging.getLogger("skywatch.run")
-
-SEED_DIR = DEMO_DATA_DIR / "seed"
-MOCK_DIR = DEMO_DATA_DIR / "mock"
 
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
 
+SEED_DIR: Path = DEMO_DATA_DIR / "seed"
+MOCK_DIR: Path = DEMO_DATA_DIR / "mock"
+
 DEFAULT_DEMO_DAYS = 45
-DEFAULT_DEMO_RUNS = 30
-DEFAULT_DEMO_SEED = 1337
-DEFAULT_MOCK_SEED = 7
-MAX_DEMO_DAYS = 180  # history.window_days
-MAX_DEMO_RUNS = 60  # telemetry.max_runs
+MAX_DEMO_DAYS = 120
+DEFAULT_DEMO_RUNS_PER_DAY = 3
+MAX_DEMO_RUNS_PER_DAY = 6
 
-MODE_FLAGS = {"dry_run": "--dry-run", "mock": "--mock-api", "demo": "--seed-demo", "reset": "--reset-history"}
-
-_COVERAGE_KEYS = (
-    "nations_total",
-    "live",
-    "warming_up",
-    "no_data",
-    "gateway_mapped",
-    "cities_total",
-    "routes_total",
-    "routes_with_fares",
-    "routes_verified",
-    "routes_warming",
+_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+_MODES = ("live", "dry_run", "mock", "demo", "reset")
+_MODE_NAMES = {
+    "live": "a live run",
+    "dry_run": "--dry-run",
+    "mock": "--mock-api",
+    "demo": "--seed-demo",
+    "reset": "--reset-history",
+}
+_DEFAULT_DATA_DIRS = {"live": DATA_DIR, "dry_run": DATA_DIR, "mock": MOCK_DIR, "demo": SEED_DIR, "reset": DATA_DIR}
+# (namespace attribute, flag, the modes it applies to): the flags table of §11. --data-dir, --settings and
+# --log-level apply to every mode.
+_FLAG_MODES: tuple[tuple[str, str, frozenset[str]], ...] = (
+    ("if_due", "--if-due", frozenset({"live", "dry_run"})),
+    ("no_alerts", "--no-alerts", frozenset({"live", "dry_run"})),
+    ("web_data_dir", "--web-data-dir", frozenset({"live", "mock", "demo"})),
+    ("now", "--now", frozenset({"live", "dry_run", "mock", "demo"})),
+    ("seed", "--seed", frozenset({"mock", "demo"})),
+    ("mock_profile", "--mock-profile", frozenset({"mock"})),
+    ("demo_days", "--demo-days", frozenset({"demo"})),
+    ("demo_runs_per_day", "--demo-runs-per-day", frozenset({"demo"})),
+    ("demo", "--demo", frozenset({"reset"})),
+    ("yes", "--yes", frozenset({"reset"})),
 )
 
 
 class UsageError(Exception):
-    """Invalid flag combination or refused by a safety guard (exit code 2, nothing written)."""
+    """A flag outside its modes, a bad value or a guard refusal: exit code 2, nothing written."""
 
 
 @dataclass(frozen=True)
 class RunOptions:
-    mode: str  # live | dry_run | mock | demo | reset
+    """The options of one invocation after resolve_options applied the defaults of its mode."""
+
+    mode: Literal["live", "dry_run", "mock", "demo", "reset"]
     data_dir: Path
     web_out: Path
     now: datetime | None = None
     settings_path: Path | None = None
     send_alerts: bool = True
+    if_due: bool = False
     seed: int | None = None
+    mock_profile: str = "mixed"
     demo_days: int = DEFAULT_DEMO_DAYS
-    demo_runs: int = DEFAULT_DEMO_RUNS
+    demo_runs_per_day: int = DEFAULT_DEMO_RUNS_PER_DAY
     reset_demo: bool = False
     yes: bool = False
+    log_level: str = "INFO"
+
+
+@dataclass(frozen=True, slots=True)
+class GateDecision:
+    """The answer of the cadence gate (§11.1)."""
+
+    due: bool
+    now: datetime
+    last_counting_start: datetime | None
+    due_from: datetime | None
+
+    @property
+    def line(self) -> str:
+        """The line the CLI prints for the gate (§11.1)."""
+        if self.last_counting_start is None or self.due_from is None:
+            return "SkyWatch gate: due; no live run that counts"
+        started, due_from = iso_utc(self.last_counting_start), iso_utc(self.due_from)
+        newest = f"newest run that counts started {started}, due from {due_from}"
+        if self.due:
+            return f"SkyWatch gate: due; {newest}"
+        return f"SkyWatch gate: not due; {newest} (now {iso_utc(self.now)})"
 
 
 @dataclass
 class RunOutcome:
-    """What one CLI invocation did (returned by ``cli()``; ``main()`` prints it and exits)."""
+    """What one invocation did; main() prints its summary and exits with its exit code."""
 
     exit_code: int
-    mode: str
+    mode: str  # a mode of RunOptions, or "usage" when the flags were refused
     options: RunOptions | None = None
+    gate: GateDecision | None = None
     started_at: datetime | None = None
-    ingest: Any = None  # IngestResult
-    engine: Any = None  # EngineResult
-    telemetry: dict[str, Any] | None = None  # TelemetryDoc
+    ingest: IngestResult | None = None
+    engine: EngineResult | None = None  # after an internal error: the trips derived from the stored state
+    telemetry: dict[str, Any] | None = None
     export: dict[str, int] | None = None
     seed: dict[str, Any] | None = None
     deleted: list[Path] = field(default_factory=list)
-    alerts_reason: str | None = None
+    alerts_reason: str | None = None  # "on", or why the run sends no alert
     error: str | None = None
 
 
-# --------------------------------------------------------------------------- argument parsing
+# ---- flags -------------------------------------------------------------------------------------------------
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
+    """The flags of §11; resolve_options checks that each flag fits the chosen mode."""
+    parser = argparse.ArgumentParser(
         prog="python -m skywatch.run",
-        description="SkyWatch flight-deal pipeline: 6 US East Coast origins x 167 nations.",
+        description="SkyWatch flight-deal monitor: searches fares, scores every trip and writes the dashboard data.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
+        # A shortened flag is a usage error: --demo-runs must not pass for --demo-runs-per-day.
+        allow_abbrev=False,
         epilog=(
             "examples:\n"
-            "  python -m skywatch.run                     # live run (CI does this hourly)\n"
-            "  python -m skywatch.run --seed-demo         # offline demo data for `npm run dev`\n"
-            "  python -m skywatch.run --mock-api          # full pipeline against a fake API\n"
-            "  python -m skywatch.run --dry-run           # fetch + score, write nothing\n"
-            "  python -m skywatch.run --reset-history --demo --yes\n"
+            "  python -m skywatch.run --seed-demo                   demo data for the dashboard, offline\n"
+            "  python -m skywatch.run --mock-api                    the live code path against the fake source\n"
+            "  python -m skywatch.run --if-due                      a scheduled live run, as CI starts it\n"
+            "  python -m skywatch.run --reset-history --demo --yes  delete the demo and mock state\n"
         ),
     )
-    modes = p.add_mutually_exclusive_group()
+    modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="fetch + score against the live state; write nothing, send nothing (SerpApi skipped)",
+        "--dry-run", action="store_true", help="search and score against the live state; write no file, send no alert"
     )
     modes.add_argument(
         "--mock-api",
         action="store_true",
-        help="full live code path against an in-process fake API; state in data/demo/mock/, bundles mode 'mock'",
+        help="run the live code path against the in-process fake source; state in data/demo/mock/",
     )
     modes.add_argument(
-        "--seed-demo",
-        action="store_true",
-        help="synthetic history + telemetry, no network; state in data/demo/seed/, bundles mode 'demo'",
+        "--seed-demo", action="store_true", help="replay simulated runs into data/demo/seed/ and export demo bundles"
     )
     modes.add_argument(
         "--reset-history",
         action="store_true",
-        help="delete the live state files (or the demo/mock ones with --demo); requires --yes",
+        help="delete the state files of data/ (with --demo: every state file under data/demo/); needs --yes",
     )
-    p.add_argument("--demo", action="store_true", help="with --reset-history: target data/demo/ instead of data/")
-    p.add_argument("--yes", action="store_true", help="confirm --reset-history")
-    p.add_argument("--no-alerts", action="store_true", help="do not send Telegram / email alerts this run")
-    p.add_argument("--data-dir", type=Path, metavar="DIR", help="state dir (default: data/, data/demo/mock/ or data/demo/seed/)")
-    p.add_argument("--web-data-dir", type=Path, metavar="DIR", help="bundle output dir (default: web/public/data/)")
-    p.add_argument("--now", metavar="ISO", help="run time, ISO-8601 (e.g. 2026-11-29T18:00:00Z); default: current UTC time")
-    p.add_argument("--settings", type=Path, metavar="PATH", help="settings YAML (default: config/settings.yaml)")
-    p.add_argument("--seed", type=int, metavar="N", help=f"RNG seed: --seed-demo (default {DEFAULT_DEMO_SEED}), --mock-api (default {DEFAULT_MOCK_SEED})")
-    p.add_argument("--demo-days", type=int, metavar="N", help=f"--seed-demo: days of synthetic price history (default {DEFAULT_DEMO_DAYS})")
-    p.add_argument("--demo-runs", type=int, metavar="N", help=f"--seed-demo: telemetry runs to synthesize (default {DEFAULT_DEMO_RUNS})")
-    p.add_argument(
-        "--log-level",
-        default="INFO",
-        type=str.upper,
-        choices=("DEBUG", "INFO", "WARNING", "ERROR"),
-        help="log verbosity (default INFO)",
+    parser.add_argument(
+        "--if-due", action="store_true", help="live and --dry-run: ask the cadence gate first and stop when not due"
     )
-    return p
+    parser.add_argument(
+        "--no-alerts", action="store_true", help="live and --dry-run: send no alert; deals are still counted"
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        metavar="DIR",
+        help="state root (default: data/, data/demo/mock/ or data/demo/seed/; data/demo/ for --reset-history --demo)",
+    )
+    parser.add_argument("--web-data-dir", type=Path, metavar="DIR", help="bundle directory (default: web/public/data/)")
+    parser.add_argument("--now", metavar="ISO", help="run start as ISO-8601 UTC time (default: the current time)")
+    parser.add_argument("--settings", type=Path, metavar="PATH", help="settings file (default: config/settings.yaml)")
+    parser.add_argument(
+        "--seed",
+        type=int,
+        metavar="N",
+        help="seed of the fake source (--mock-api, default 7) or of the replay (--seed-demo, default 1337)",
+    )
+    parser.add_argument(
+        "--mock-profile",
+        metavar="NAME",
+        help="--mock-api: behaviour of the fake source: mixed (default), generous or closed",
+    )
+    parser.add_argument(
+        "--demo-days",
+        type=int,
+        metavar="N",
+        help=f"--seed-demo: days of replayed history, 1 to {MAX_DEMO_DAYS} (default {DEFAULT_DEMO_DAYS})",
+    )
+    parser.add_argument(
+        "--demo-runs-per-day",
+        type=int,
+        metavar="N",
+        help=f"--seed-demo: replayed runs per day, 1 to {MAX_DEMO_RUNS_PER_DAY} (default {DEFAULT_DEMO_RUNS_PER_DAY})",
+    )
+    parser.add_argument("--demo", action="store_true", help="--reset-history: target data/demo/ instead of data/")
+    parser.add_argument("--yes", action="store_true", help="--reset-history: confirm the deletion")
+    parser.add_argument(
+        "--log-level", default="INFO", type=str.upper, choices=_LOG_LEVELS, help="log level on stderr (default INFO)"
+    )
+    return parser
 
 
-def guard_non_live_dir(data_dir: Path, flag: str) -> None:
-    """Non-live modes must never use the live ``data/`` dir, nor any dir inside it except ``data/demo/``."""
-    resolved = Path(data_dir).resolve()
-    if is_live_data_dir(resolved):
-        raise UsageError(f"{flag} refuses to use the live state dir {DATA_DIR}; use a directory under {DEMO_DATA_DIR}")
-    if resolved.is_relative_to(DATA_DIR.resolve()) and not resolved.is_relative_to(DEMO_DATA_DIR.resolve()):
-        raise UsageError(
-            f"{flag} refuses {resolved}: it lies inside the live state dir {DATA_DIR}, which CI commits; "
-            f"use a directory under {DEMO_DATA_DIR}"
-        )
+def _mode_of(ns: argparse.Namespace) -> Literal["live", "dry_run", "mock", "demo", "reset"]:
+    if ns.dry_run:
+        return "dry_run"
+    if ns.mock_api:
+        return "mock"
+    if ns.seed_demo:
+        return "demo"
+    if ns.reset_history:
+        return "reset"
+    return "live"
+
+
+def _listing(names: Sequence[str], word: str = "and") -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} {word} {names[-1]}"
 
 
 def resolve_options(ns: argparse.Namespace) -> RunOptions:
-    """Validate flag combinations and apply mode defaults. Raises ``UsageError``."""
-    if ns.dry_run:
-        mode = "dry_run"
-    elif ns.mock_api:
-        mode = "mock"
-    elif ns.seed_demo:
-        mode = "demo"
-    elif ns.reset_history:
-        mode = "reset"
-    else:
-        mode = "live"
-
-    if ns.demo and mode != "reset":
-        raise UsageError("--demo only applies to --reset-history (to generate demo data use --seed-demo)")
-    if ns.yes and mode != "reset":
-        raise UsageError("--yes only applies to --reset-history")
-    if (ns.demo_days is not None or ns.demo_runs is not None) and mode != "demo":
-        raise UsageError("--demo-days / --demo-runs only apply to --seed-demo")
-    if ns.seed is not None and mode not in ("demo", "mock"):
-        raise UsageError("--seed only applies to --seed-demo and --mock-api")
-
-    days = DEFAULT_DEMO_DAYS if ns.demo_days is None else ns.demo_days
-    runs = DEFAULT_DEMO_RUNS if ns.demo_runs is None else ns.demo_runs
-    if not 1 <= days <= MAX_DEMO_DAYS:
-        raise UsageError(f"--demo-days must be between 1 and {MAX_DEMO_DAYS}")
-    if not 1 <= runs <= MAX_DEMO_RUNS:
-        raise UsageError(f"--demo-runs must be between 1 and {MAX_DEMO_RUNS}")
+    """The options of one invocation with the defaults of its mode; raises UsageError (§11 flags and guards)."""
+    mode = _mode_of(ns)
+    for attr, flag, modes in _FLAG_MODES:
+        value = getattr(ns, attr)
+        if value is not None and value is not False and mode not in modes:
+            allowed = _listing([_MODE_NAMES[m] for m in _MODES if m in modes])
+            raise UsageError(f"{flag} does not apply to {_MODE_NAMES[mode]}; it applies to {allowed}")
 
     now: datetime | None = None
-    if ns.now:
+    if ns.now is not None:
         try:
             now = parse_iso(ns.now).replace(microsecond=0)
         except ValueError as exc:
-            raise UsageError(f"--now: not an ISO-8601 timestamp: {ns.now!r}") from exc
+            raise UsageError(f"--now: {ns.now!r} is not an ISO-8601 time") from exc
+    demo_days = DEFAULT_DEMO_DAYS if ns.demo_days is None else ns.demo_days
+    if not 1 <= demo_days <= MAX_DEMO_DAYS:
+        raise UsageError(f"--demo-days takes 1 to {MAX_DEMO_DAYS}, not {demo_days}")
+    runs_per_day = DEFAULT_DEMO_RUNS_PER_DAY if ns.demo_runs_per_day is None else ns.demo_runs_per_day
+    if not 1 <= runs_per_day <= MAX_DEMO_RUNS_PER_DAY:
+        raise UsageError(f"--demo-runs-per-day takes 1 to {MAX_DEMO_RUNS_PER_DAY}, not {runs_per_day}")
+    mock_profile = "mixed" if ns.mock_profile is None else ns.mock_profile
+    if mode == "mock":
+        from .demo.mock_api import MOCK_PROFILES
 
-    if ns.settings is not None and not Path(ns.settings).is_file():
-        raise UsageError(f"--settings: no such file: {ns.settings}")
+        if mock_profile not in MOCK_PROFILES:
+            raise UsageError(f"--mock-profile takes {_listing(MOCK_PROFILES, 'or')}, not {mock_profile!r}")
+    if ns.settings is not None and not ns.settings.is_file():
+        raise UsageError(f"--settings: there is no file {ns.settings}")
 
-    defaults = {
-        "live": DATA_DIR,
-        "dry_run": DATA_DIR,
-        "mock": MOCK_DIR,
-        "demo": SEED_DIR,
-        "reset": DEMO_DATA_DIR if ns.demo else DATA_DIR,
-    }
-    data_dir = Path(ns.data_dir) if ns.data_dir is not None else defaults[mode]
-    if mode in ("mock", "demo"):
-        guard_non_live_dir(data_dir, MODE_FLAGS[mode])
-    if mode == "reset" and ns.demo:
-        guard_non_live_dir(data_dir, "--reset-history --demo")
+    if ns.data_dir is not None:
+        data_dir = ns.data_dir
+    else:
+        data_dir = DEMO_DATA_DIR if mode == "reset" and ns.demo else _DEFAULT_DATA_DIRS[mode]
+    if (mode in ("mock", "demo") or (mode == "reset" and ns.demo)) and is_live_data_dir(data_dir):
+        flag = "--reset-history --demo" if mode == "reset" else _MODE_NAMES[mode]
+        raise UsageError(
+            f"{flag} refuses the state root {data_dir}: it lies in the live data dir {DATA_DIR}, which CI commits; "
+            f"use a directory under {DEMO_DATA_DIR} or outside {DATA_DIR}"
+        )
 
     return RunOptions(
         mode=mode,
         data_dir=data_dir,
-        web_out=Path(ns.web_data_dir) if ns.web_data_dir is not None else WEB_DATA_DIR,
+        web_out=WEB_DATA_DIR if ns.web_data_dir is None else ns.web_data_dir,
         now=now,
-        settings_path=Path(ns.settings) if ns.settings is not None else None,
+        settings_path=ns.settings,
         send_alerts=not ns.no_alerts,
+        if_due=ns.if_due,
         seed=ns.seed,
-        demo_days=days,
-        demo_runs=runs,
-        reset_demo=bool(ns.demo),
-        yes=bool(ns.yes),
+        mock_profile=mock_profile,
+        demo_days=demo_days,
+        demo_runs_per_day=runs_per_day,
+        reset_demo=ns.demo,
+        yes=ns.yes,
+        log_level=ns.log_level,
     )
 
 
-# --------------------------------------------------------------------------- logging & secrets
-def configure_logging(level: str) -> None:
-    root = logging.getLogger()
-    if not root.handlers:  # leave an embedding app's (or pytest's) handlers alone
-        logging.basicConfig(
-            level=level,
-            format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
-            datefmt="%H:%M:%S",
-            stream=sys.stderr,
-        )
-    logging.getLogger("skywatch").setLevel(level)
-    # httpx logs full request URLs at INFO, and SerpApi carries its api_key in the query string.
-    for noisy in ("httpx", "httpcore"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
+# ---- the gate, GITHUB_OUTPUT and the state check --------------------------------------------------------------
 
 
-def log_secret_presence(secrets: Secrets, *, mode: str) -> None:
-    """Log which secrets are present (never their values) and what each absence means."""
-    presence = secrets.redacted()
-    log.info("secrets (presence only): %s", " ".join(f"{k}={v}" for k, v in presence.items()))
-    if mode == "mock":
-        log.info("mock mode: fake provider credentials, in-process API, no real alerts")
-        return
-    if not secrets.has_travelpayouts:
-        log.warning(
-            "TRAVELPAYOUTS_TOKEN not configured: Travelpayouts is skipped and no fares are fetched. "
-            "Run health will be ERROR; bundles are still exported and the run exits 0."
-        )
-    if not secrets.has_serpapi:
-        log.info("SERPAPI_KEY not configured: optional SerpApi enrichment is skipped (not_configured, not an error).")
-    if mode == "dry_run":
-        return
-    if secrets.has_telegram:
-        log.info("Telegram alerts: configured")
-    elif secrets.telegram_bot_token or secrets.telegram_chat_id:
-        missing = "TELEGRAM_CHAT_ID" if secrets.telegram_bot_token else "TELEGRAM_BOT_TOKEN"
-        log.warning("Telegram alerts not_configured: %s is missing (both TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are required)", missing)
-    else:
-        log.info("Telegram alerts not_configured (set TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID to enable)")
-    if secrets.has_resend:
-        log.info("Email alerts: configured (Resend)")
-    elif secrets.has_smtp:
-        log.info("Email alerts: configured (SMTP)")
-    else:
-        have = [
-            name
-            for name, value in (
-                ("RESEND_API_KEY", secrets.resend_api_key),
-                ("ALERT_EMAIL_TO", secrets.alert_email_to),
-                ("SMTP_HOST", secrets.smtp_host),
-                ("SMTP_USER", secrets.smtp_user),
-                ("SMTP_PASS", secrets.smtp_pass),
-            )
-            if value
-        ]
-        if have:
-            log.warning(
-                "Email alerts not_configured: incomplete settings (only %s set). Need RESEND_API_KEY + ALERT_EMAIL_TO, "
-                "or SMTP_HOST + SMTP_USER + SMTP_PASS + ALERT_EMAIL_TO",
-                ", ".join(have),
-            )
-        else:
-            log.info("Email alerts not_configured (set RESEND_API_KEY + ALERT_EMAIL_TO, or SMTP_* + ALERT_EMAIL_TO)")
+def evaluate_gate(
+    doc: Mapping[str, Any] | None, *, now: datetime, cadence_hours: int, tolerance_minutes: int
+) -> GateDecision:
+    """The cadence gate of §11.1 for the live telemetry document `doc` (None for a missing or unreadable file)."""
+    now = ensure_utc(now)
+    last = last_counting_start(doc)
+    opens = due_from(last, cadence_hours, tolerance_minutes)
+    return GateDecision(due=opens is None or now >= opens, now=now, last_counting_start=last, due_from=opens)
 
 
-# --------------------------------------------------------------------------- guards
-def check_state_modes(data_dir: Path, mode: BundleMode) -> None:
-    """Refuse to run when any existing state file belongs to another mode (demo-pollution guard)."""
-    for path in state_paths(data_dir).all():
-        if not path.exists():
-            continue
+def write_github_output(name: str, value: str, *, env: Mapping[str, str]) -> bool:
+    """Append ``name=value`` to the file named by GITHUB_OUTPUT; False when the variable is unset or empty.
+
+    Raises OSError when the file cannot be written.
+    """
+    path = env.get("GITHUB_OUTPUT")
+    if not path:
+        return False
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(f"{name}={value}\n")
+    return True
+
+
+def check_state_files(data_dir: Path, mode: BundleMode) -> None:
+    """Refuse a state file of `data_dir` whose mode is not `mode` or whose schema_version is not 2, offers that
+    break §6.2, and baselines whose `trips` is not an object (§11 guards). Missing files are fine.
+
+    Raises UsageError naming the file and --reset-history.
+    """
+    paths = state_paths(data_dir)
+    loaders: dict[Path, Callable[..., object]] = {
+        paths.offers: load_offers,
+        paths.baselines: load_baselines,
+    }
+    for path in paths.all():
         try:
-            doc = read_json(path)
-        except ValueError as exc:
-            raise UsageError(f"{path} is not valid JSON ({exc}); fix it or delete it (--reset-history)") from exc
-        file_mode = doc.get("mode") if isinstance(doc, dict) else None
-        if file_mode != mode:
-            hint = "--reset-history --yes" if mode == "live" else "--reset-history --demo --yes"
+            loaders.get(path, load_state_doc)(path, mode=mode)
+        except (StateFileError, OSError) as exc:
             raise UsageError(
-                f"{path} has mode={file_mode!r}, but this is a {mode!r} run: refusing to mix states "
-                f"(demo-pollution guard). Point --data-dir elsewhere or clear it with {hint}"
-            )
+                f"{exc}. Fix or delete {path}, or delete the state files of {data_dir} with: "
+                f"python -m skywatch.run --reset-history --data-dir {data_dir} --yes"
+            ) from exc
 
 
 def load_validated_catalog(settings: Settings) -> Catalog:
+    """The registry, validated against the frozen master list and the settings that name its codes; raises
+    CatalogError."""
     catalog = load_catalog()
-    catalog.validate(expected_origins=settings.origins)
+    catalog.validate(expected_origins=settings.origins, known_cities=settings.kiwi.self_transfer)
     log.info(
-        "catalog: %d nations, %d cities, %d routes, %d origins (validated)",
-        len(catalog.nations),
-        len(catalog.cities()),
-        len(catalog.route_keys()),
-        len(catalog.origins),
+        "catalog: %s, %s, %s (validated)",
+        plural(len(catalog.nations), "nation"),
+        plural(len(catalog.cities()), "city", "cities"),
+        plural(len(catalog.origins), "origin"),
     )
     return catalog
 
 
-def empty_coverage(catalog: Catalog | None) -> dict[str, int]:
-    cov = dict.fromkeys(_COVERAGE_KEYS, 0)
-    if catalog is not None:
-        cov["nations_total"] = cov["no_data"] = len(catalog.nations)
-        cov["gateway_mapped"] = sum(1 for n in catalog.nations if n.is_gateway or any(c.is_gateway for c in n.cities))
-        cov["cities_total"] = len(catalog.cities())
-        cov["routes_total"] = len(catalog.route_keys())
-    return cov
+# ---- live, dry and mock runs ----------------------------------------------------------------------------------
 
 
-def mark_doc_failed(doc: dict[str, Any], reason: str) -> None:
-    """Force an already finalized TelemetryDoc to ERROR (used when a later step crashes)."""
-    health = doc.setdefault("health", {})
-    health["status"] = "ERROR"
-    health.setdefault("reasons", [])
-    if reason not in health["reasons"]:
-        health["reasons"].append(reason)
-    runs = doc.get("runs") or []
-    for rec in [doc.get("current"), runs[-1] if runs else None]:
-        if isinstance(rec, dict):
-            rec["status"] = "ERROR"
-            rec.setdefault("reasons", [])
-            if reason not in rec["reasons"]:
-                rec["reasons"].append(reason)
-
-
-# --------------------------------------------------------------------------- live / dry-run / mock
-SleepFn = Callable[[float], Awaitable[None]]
-ClockFn = Callable[[], float]
-
-
-def alert_policy(opts: RunOptions, notifier: Any) -> tuple[bool, str]:
+def _alert_policy(opts: RunOptions, notifier: Notifier | None) -> tuple[bool, str]:
+    """Whether the run may send alerts, and the reason when it may not (§11)."""
     if opts.mode == "dry_run":
-        return False, "dry run"
+        return False, "a dry run sends no alert"
     if opts.mode == "mock" and notifier is None:
-        return False, "mock mode never sends real alerts"
+        return False, "a mock run sends no real alert"
     if not opts.send_alerts:
         return False, "--no-alerts"
-    return True, "enabled"
+    return True, "on"
+
+
+def _log_secrets(secrets: Secrets) -> None:
+    log.info(
+        "alert channels: telegram %s, email %s",
+        "configured" if secrets.has_telegram else "not configured",
+        "configured" if secrets.has_email else "not configured",
+    )
+    log.debug("alert secrets: %s", ", ".join(f"{name} {state}" for name, state in secrets.redacted().items()))
+
+
+def _finalize(
+    telemetry: TelemetryRecorder,
+    finished_at: datetime,
+    engine: EngineResult | None,
+    scored: EngineResult | None,
+) -> dict[str, Any]:
+    """The telemetry document of the run. `engine` is the result of this run's engine, `scored` the result the
+    bundles show: the same one, or after an engine failure the trips derived from the stored state."""
+    return telemetry.finalize(
+        finished_at=finished_at,
+        deals_found=0 if scored is None else len(scored.deals),
+        alerts_sent=0 if engine is None else engine.alerts_sent,
+        coverage={} if scored is None else scored.coverage,
+        baseline_maturity_pct=0.0 if scored is None else scored.baseline_maturity_pct,
+    )
 
 
 def run_pipeline(
@@ -386,98 +416,109 @@ def run_pipeline(
     settings: Settings,
     *,
     env: Mapping[str, str] | None = None,
-    transport: Any = None,
-    notifier: Any = None,
-    sleep: SleepFn | None = None,
-    clock: ClockFn | None = None,
+    transport: httpx.BaseTransport | None = None,
+    notifier: Notifier | None = None,
+    sleep: Callable[[float], None] | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> RunOutcome:
-    mode = opts.mode
-    run_mode: RunMode = mode  # type: ignore[assignment]  # live | dry_run | mock
-    bundle_mode: BundleMode = "mock" if mode == "mock" else "live"
+    """One live run, dry run or mock run in the order of §2, from the gate to the export.
+
+    `env` stands in for os.environ: GITHUB_OUTPUT, the alert secrets and the live guard. A mock run, and a run with
+    a `transport` but neither `sleep` nor `clock`, uses a VirtualClock, so nothing waits in real time. A mock run
+    sends alerts only to an injected `notifier`.
+    """
+    if opts.mode not in ("live", "dry_run", "mock"):
+        raise ValueError(f"run_pipeline runs live, dry_run and mock, not {opts.mode}")
+    env = os.environ if env is None else env
+    mode = cast(RunMode, opts.mode)
+    bundle_mode = bundle_mode_for(mode)
     persist = mode != "dry_run"
-    outcome = RunOutcome(EXIT_OK, mode, options=opts)
+    started_at = ensure_utc(utcnow() if opts.now is None else opts.now).replace(microsecond=0)
+    outcome = RunOutcome(EXIT_OK, mode, options=opts, started_at=started_at)
+    paths = state_paths(opts.data_dir)
 
-    if mode == "mock":
-        from .demo.mock_api import MOCK_SERPAPI_KEY, MOCK_TP_TOKEN
+    if mode != "mock":
+        if opts.if_due:
+            schedule = settings.schedule
+            outcome.gate = evaluate_gate(
+                load_telemetry(paths.telemetry),
+                now=started_at,
+                cadence_hours=schedule.cadence_hours,
+                tolerance_minutes=schedule.tolerance_minutes,
+            )
+        ran = "true" if outcome.gate is None or outcome.gate.due else "false"
+        try:
+            write_github_output("ran", ran, env=env)
+        except OSError as exc:
+            outcome.exit_code, outcome.error = EXIT_ERROR, f"cannot append ran={ran} to GITHUB_OUTPUT: {exc}"
+            log.error("%s", outcome.error)
+            return outcome
+        if ran == "false":
+            return outcome
 
-        secrets = Secrets(travelpayouts_token=MOCK_TP_TOKEN, serpapi_key=MOCK_SERPAPI_KEY)
-    else:
-        secrets = Secrets.from_env(env)
-    log_secret_presence(secrets, mode=mode)
-
-    try:
-        check_state_modes(opts.data_dir, bundle_mode)
-    except UsageError as exc:
-        log.error("%s", exc)
-        outcome.exit_code, outcome.error = EXIT_USAGE, str(exc)
-        return outcome
-
-    started_at = ensure_utc(opts.now or utcnow()).replace(microsecond=0)
-    outcome.started_at = started_at
-    vclock = None
-    if (mode == "mock" or transport is not None) and sleep is None and clock is None:
-        from .demo.mock_api import VirtualClock
-
-        vclock = VirtualClock()  # in-process API: rate limits / backoff advance virtual time only
-        sleep, clock = vclock.sleep, vclock
-    send_alerts, outcome.alerts_reason = alert_policy(opts, notifier)
+    secrets = Secrets() if mode == "mock" else Secrets.from_env(env)
+    if mode != "mock":
+        _log_secrets(secrets)
+    send_alerts, outcome.alerts_reason = _alert_policy(opts, notifier)
     log.info(
-        "%s run at %s: state %s (%s), bundles %s, alerts %s",
+        "%s run %s: state %s (%s), bundles %s, alerts %s",
         mode,
         iso_utc(started_at),
         opts.data_dir,
-        "read+write" if persist else "read-only",
+        "read and write" if persist else "read only",
         opts.web_out if persist else "not written",
         "on" if send_alerts else f"off ({outcome.alerts_reason})",
     )
+    try:
+        check_state_files(opts.data_dir, bundle_mode)
+    except UsageError as exc:
+        outcome.exit_code, outcome.error = EXIT_USAGE, str(exc)
+        log.error("%s", exc)
+        return outcome
 
-    paths = state_paths(opts.data_dir)
-    wall0 = time.monotonic()
-    catalog: Catalog | None = None
-    telemetry: Any = None
+    vclock = None
+    if sleep is None and clock is None and (mode == "mock" or transport is not None):
+        from .demo.mock_api import VirtualClock
+
+        vclock = VirtualClock()
+        sleep, clock = vclock.sleep, vclock
+    sleep_fn = time.sleep if sleep is None else sleep
+    clock_fn = time.monotonic if clock is None else clock
+    t0 = clock_fn()
 
     def finished_at() -> datetime:
-        if vclock is not None:
-            return started_at + timedelta(seconds=max(1, round(vclock.elapsed)))
-        if opts.now is not None:
-            return started_at + timedelta(seconds=max(1, round(time.monotonic() - wall0)))
-        return max(utcnow(), started_at)
+        return started_at + timedelta(seconds=round(max(0.0, clock_fn() - t0)))
 
-    deps: dict[str, Any] = {}  # imported lazily so a broken module still yields a recorded ERROR run
+    telemetry: TelemetryRecorder | None = None
+    catalog: Catalog | None = None
     try:
-        from .telemetry import TelemetryRecorder, load_telemetry, save_telemetry
-
-        deps["save_telemetry"] = save_telemetry
-        telemetry = TelemetryRecorder(settings, previous=load_telemetry(paths.telemetry), started_at=started_at, mode=run_mode)
-        from .engine import process_run
-        from .export import export_bundles
-
-        deps["process_run"], deps["export_bundles"] = process_run, export_bundles
+        telemetry = TelemetryRecorder(
+            settings, previous=load_telemetry(paths.telemetry), started_at=started_at, mode=mode
+        )
         catalog = load_validated_catalog(settings)
-        from .ingest.pipeline import run_ingestion
-
         if mode == "mock" and transport is None:
-            from .demo.mock_api import mock_transport
+            # The demo package is imported only by the modes that use it, so a live run never depends on it.
+            from .demo.mock_api import DEFAULT_MOCK_SEED, mock_transport
 
             seed = DEFAULT_MOCK_SEED if opts.seed is None else opts.seed
-            # Simulated latencies advance the virtual clock, so mock telemetry looks like a real run.
-            transport = mock_transport(catalog, settings, now=started_at, seed=seed, clock=vclock)
-        outcome.ingest = asyncio.run(
-            run_ingestion(
-                settings,
-                secrets,
-                catalog,
-                data_dir=opts.data_dir,
-                telemetry=telemetry,
-                now=started_at,
-                transport=transport,
-                persist=persist,
-                allow_serpapi=mode != "dry_run",
-                sleep=sleep,
-                clock=clock,
+            log.info("mock: fake source with seed %d and profile %s", seed, opts.mock_profile)
+            transport = mock_transport(
+                catalog, settings, now=started_at, seed=seed, profile=opts.mock_profile, clock=vclock
             )
+        outcome.ingest = run_ingestion(
+            settings,
+            catalog,
+            data_dir=opts.data_dir,
+            now=started_at,
+            mode=mode,
+            telemetry=telemetry,
+            transport=transport,
+            env=env,
+            persist=persist,
+            sleep=sleep_fn,
+            clock=clock_fn,
         )
-        outcome.engine = process_run(
+        engine = process_run(
             settings,
             secrets,
             catalog,
@@ -490,25 +531,15 @@ def run_pipeline(
             mode=bundle_mode,
             notifier=notifier,
         )
-        engine = outcome.engine
-        outcome.telemetry = telemetry.finalize(
-            finished_at=finished_at(),
-            fares_found=len(outcome.ingest.fares),
-            routes_updated=engine.routes_updated,
-            deals_found=len(engine.deals),
-            alerts_sent=engine.alerts_sent,
-            coverage=engine.coverage,
-            baseline_maturity_pct=engine.baseline_maturity_pct,
-            airport_routes=engine.airport_routes,
-        )
+        outcome.engine = engine
+        outcome.telemetry = _finalize(telemetry, finished_at(), engine, engine)
         if persist:
             save_telemetry(paths.telemetry, outcome.telemetry)
             outcome.export = export_bundles(
                 settings, catalog, engine, outcome.telemetry, out_dir=opts.web_out, mode=bundle_mode, now=started_at
             )
-    except Exception as exc:
-        outcome.exit_code = EXIT_ERROR
-        outcome.error = f"{type(exc).__name__}: {exc}"
+    except Exception as exc:  # recorded as an ERROR run below; the exit code is 1
+        outcome.exit_code, outcome.error = EXIT_ERROR, f"{type(exc).__name__}: {exc}"
         log.exception("internal error: %s", outcome.error)
         _record_failure(
             outcome,
@@ -519,9 +550,6 @@ def run_pipeline(
             persist=persist,
             bundle_mode=bundle_mode,
             finished_at=finished_at,
-            process_run=deps.get("process_run"),
-            export_bundles=deps.get("export_bundles"),
-            save_telemetry=deps.get("save_telemetry"),
         )
     return outcome
 
@@ -532,328 +560,280 @@ def _record_failure(
     settings: Settings,
     secrets: Secrets,
     catalog: Catalog | None,
-    telemetry: Any,
+    telemetry: TelemetryRecorder | None,
     persist: bool,
     bundle_mode: BundleMode,
     finished_at: Callable[[], datetime],
-    process_run: Callable[..., Any] | None,
-    export_bundles: Callable[..., Any] | None,
-    save_telemetry: Callable[..., Any] | None,
 ) -> None:
-    """Best effort after a crash: record an ERROR run, then export bundles from the stored state."""
-    opts = outcome.options
-    assert opts is not None
-    reason = f"internal error: {outcome.error}"
-    doc = outcome.telemetry
-    if doc is not None:  # finalize already ran; a later step (save/export) crashed
-        mark_doc_failed(doc, reason)
-    elif telemetry is not None:
-        try:
-            telemetry.mark_failed(reason)
-        except Exception:
-            log.exception("telemetry.mark_failed failed")
-    else:
-        log.error("no telemetry recorder: the failed run cannot be recorded")
+    """Record the failed run as an ERROR run and export bundles from the stored state, each step guarded (§11).
+
+    A dry run records nothing on disk; its document only feeds the summary.
+    """
+    opts = cast(RunOptions, outcome.options)
+    started_at = cast(datetime, outcome.started_at)
+    if telemetry is None:
+        log.error("the run failed before its telemetry recorder existed, so it is not recorded")
+        return
+    error = f"internal error: {outcome.error}"
+    try:
+        telemetry.mark_failed(error)
+        reported = telemetry.provider_status(PROVIDER_NAME)
+        if reported is None:
+            # The run failed before run_ingestion reported the provider, so it does not count for the gate.
+            telemetry.set_provider_status(PROVIDER_NAME, "error", error=error)
+        elif outcome.ingest is None:
+            # run_ingestion raised after it reported the provider: the status stays.
+            telemetry.set_provider_status(PROVIDER_NAME, reported, error=error)
+    except Exception:
+        log.exception("recording the failure in the telemetry failed")
         return
 
     engine = outcome.engine
-    if engine is None and catalog is not None and process_run is not None:
-        try:  # score the stored snapshots only (no fresh fares), never persisted, never alerting
-            engine = process_run(
+    scored = engine
+    if engine is None and catalog is not None and persist:
+        try:
+            scored = process_run(
                 settings,
                 secrets,
                 catalog,
-                IngestResult(provider_status={"travelpayouts": "error"}),
+                IngestResult.failed(),
                 data_dir=opts.data_dir,
-                now=outcome.started_at,
+                now=started_at,
                 telemetry=None,
                 send_alerts=False,
                 persist=False,
                 mode=bundle_mode,
             )
+            outcome.engine = scored
         except Exception:
-            log.exception("fallback scoring from the stored state failed; bundles will not be exported")
-            engine = None
-
-    if doc is None:
-        try:
-            doc = telemetry.finalize(
-                finished_at=finished_at(),
-                fares_found=len(outcome.ingest.fares) if outcome.ingest is not None else 0,
-                routes_updated=outcome.engine.routes_updated if outcome.engine is not None else 0,
-                deals_found=len(engine.deals) if engine is not None else 0,
-                alerts_sent=outcome.engine.alerts_sent if outcome.engine is not None else 0,
-                coverage=engine.coverage if engine is not None else empty_coverage(catalog),
-                baseline_maturity_pct=engine.baseline_maturity_pct if engine is not None else 0.0,
-                airport_routes=(
-                    engine.airport_routes
-                    if engine is not None
-                    else {o: {"routes_tracked": 0, "routes_with_fares": 0, "routes_verified": 0} for o in settings.origins}
-                ),
-            )
-            outcome.telemetry = doc
-        except Exception:
-            log.exception("could not finalize telemetry for the failed run")
-            return
-
-    if not persist or save_telemetry is None:
+            log.exception("deriving the trips from the stored state failed, so no bundle is exported")
+    try:
+        outcome.telemetry = _finalize(telemetry, finished_at(), engine, scored)
+    except Exception:
+        log.exception("finalizing the telemetry of the failed run failed")
+        return
+    if not persist:
         return
     try:
-        save_telemetry(state_paths(opts.data_dir).telemetry, doc)
+        save_telemetry(state_paths(opts.data_dir).telemetry, outcome.telemetry)
         log.info("recorded the ERROR run in %s", state_paths(opts.data_dir).telemetry)
     except Exception:
-        log.exception("could not save telemetry for the failed run")
-    if engine is not None and catalog is not None and export_bundles is not None:
-        try:
-            outcome.export = export_bundles(
-                settings, catalog, engine, doc, out_dir=opts.web_out, mode=bundle_mode, now=outcome.started_at
-            )
-            log.info("exported bundles after the failure (best effort)")
-        except Exception:
-            log.exception("could not export bundles after the failure")
-
-
-# --------------------------------------------------------------------------- seed demo
-def run_seed_demo(opts: RunOptions, settings: Settings) -> RunOutcome:
-    from .demo.seed import seed_demo
-
-    outcome = RunOutcome(EXIT_OK, "demo", options=opts)
-    now = ensure_utc(opts.now or utcnow()).replace(microsecond=0)
-    outcome.started_at = now
+        log.exception("saving the telemetry of the failed run failed")
+    if scored is None or catalog is None:
+        return
     try:
+        outcome.export = export_bundles(
+            settings, catalog, scored, outcome.telemetry, out_dir=opts.web_out, mode=bundle_mode, now=started_at
+        )
+    except Exception:
+        log.exception("exporting the bundles of the failed run failed")
+
+
+# ---- demo seed and reset --------------------------------------------------------------------------------------
+
+
+def run_seed_demo(opts: RunOptions, settings: Settings) -> RunOutcome:
+    """Replay the demo history into opts.data_dir and export its bundles to opts.web_out (§13)."""
+    started_at = ensure_utc(utcnow() if opts.now is None else opts.now).replace(microsecond=0)
+    outcome = RunOutcome(EXIT_OK, "demo", options=opts, started_at=started_at)
+    try:
+        from .demo.seed import DEFAULT_DEMO_SEED, seed_demo
+
         catalog = load_validated_catalog(settings)
         outcome.seed = seed_demo(
             settings,
             catalog,
-            now=now,
+            now=started_at,
             data_dir=opts.data_dir,
             web_out=opts.web_out,
             days=opts.demo_days,
-            runs=opts.demo_runs,
+            runs_per_day=opts.demo_runs_per_day,
             seed=DEFAULT_DEMO_SEED if opts.seed is None else opts.seed,
         )
-    except Exception as exc:
-        outcome.exit_code = EXIT_ERROR
-        outcome.error = f"{type(exc).__name__}: {exc}"
+        outcome.export = dict(outcome.seed["export"])
+    except Exception as exc:  # the exit code is 1
+        outcome.exit_code, outcome.error = EXIT_ERROR, f"{type(exc).__name__}: {exc}"
         log.exception("--seed-demo failed: %s", outcome.error)
     return outcome
 
 
-# --------------------------------------------------------------------------- reset history
 def _state_files(root: Path, *, recursive: bool) -> list[Path]:
-    roots = [root]
+    """The state files of §6.2 under `root` that exist: its own four, or with `recursive` those of every
+    directory below it as well. A directory that holds summary.json is a bundle directory, and its
+    telemetry.json is a bundle, so it is skipped."""
+    bases = [root]
     if recursive and root.is_dir():
-        roots += sorted(p for p in root.rglob("*") if p.is_dir())
-    seen: list[Path] = []
-    for r in roots:
-        for path in state_paths(r).all():
-            if path.is_file() and path not in seen:
-                seen.append(path)
-    return seen
+        bases += sorted(path for path in root.rglob("*") if path.is_dir())
+    found: list[Path] = []
+    for base in bases:
+        if (base / "summary.json").is_file():
+            continue
+        for path in state_paths(base).all():
+            if path.is_file() and path not in found:
+                found.append(path)
+    return found
 
 
 def reset_history(opts: RunOptions) -> RunOutcome:
+    """Delete the state files of opts.data_dir (§11 guards): its four state files, or with opts.reset_demo every
+    state file found anywhere under it. Bundles are never deleted. Without opts.yes nothing is deleted (exit 2)."""
     outcome = RunOutcome(EXIT_OK, "reset", options=opts)
-    which = "demo/mock" if opts.reset_demo else "LIVE"
     files = _state_files(opts.data_dir, recursive=opts.reset_demo)
     if not opts.yes:
-        listing = "\n".join(f"  {p}" for p in files) or "  (no state files found)"
-        msg = f"--reset-history deletes the {which} state files under {opts.data_dir}; re-run with --yes to confirm:\n{listing}"
-        log.error("%s", msg)
-        outcome.exit_code, outcome.error = EXIT_USAGE, "confirmation required (--yes)"
+        outcome.exit_code = EXIT_USAGE
+        outcome.error = (
+            f"--reset-history would delete {plural(len(files), 'state file')} under {opts.data_dir}; "
+            "add --yes to confirm"
+        )
+        log.error("%s", outcome.error)
+        for path in files:
+            log.error("  %s", path)
         return outcome
     if not files:
-        log.info("--reset-history: no %s state files under %s; nothing to delete", which, opts.data_dir)
-        return outcome
-    if not opts.reset_demo:
-        log.warning("deleting the LIVE price history; CI will commit the deletion on its next run")
+        log.info("there is no state file under %s, so nothing is deleted", opts.data_dir)
+    elif is_live_data_dir(opts.data_dir):
+        log.warning("deleting the live state; the next live run starts without history")
     for path in files:
         path.unlink()
         outcome.deleted.append(path)
         log.info("deleted %s", path)
-    if opts.reset_demo and opts.data_dir.is_dir():  # tidy now-empty demo directories
-        for d in sorted((p for p in opts.data_dir.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
-            if not any(d.iterdir()):
-                d.rmdir()
-    log.info("web bundles in %s are left as they are; the next run overwrites them", opts.web_out)
     return outcome
 
 
-# --------------------------------------------------------------------------- summary
-def _fmt_route(r: Any) -> str:
-    fare = r.fare
-    tier = f", {r.tier}" if r.tier else ""
-    drop = f" ({-r.drop_pct:+.1f}% vs median{tier})" if r.drop_pct is not None else ""  # price change vs median
-    dates = f" {fare.depart_date}->{fare.return_date}" if fare is not None else ""
-    price = f" ${fare.price_usd:,}" if fare is not None else ""
-    return f"{r.key}{price}{dates}{drop}"
+# ---- the summary ----------------------------------------------------------------------------------------------
+
+
+def _bundles_line(export: Mapping[str, int]) -> str:
+    return (
+        f"bundles: {export['files_written']} written, {export['files_unchanged']} unchanged, "
+        f"{export['files_removed']} removed"
+    )
+
+
+def _provider_line(provider: str, entry: Mapping[str, Any], lookups: Mapping[str, Any]) -> str:
+    stop, requests = lookups["stop_reason"], entry["requests"]["total"]
+    if stop is None and not requests:
+        return f"{provider}: {entry['status']}, the search loop did not run"
+    sent, seconds = plural(requests, "request"), lookups["loop_seconds"]
+    return f"{provider}: {entry['status']}, stopped on {stop or 'an exception'} after {sent} in {seconds:.1f} s"
+
+
+def _searches_line(lookups: Mapping[str, Any]) -> str:
+    follow_ups = "1 was a follow-up" if lookups["follow_ups"] == 1 else f"{lookups['follow_ups']} were follow-ups"
+    return (
+        f"searches: {lookups['found']} found a price, {lookups['empty']} found nothing that fits, "
+        f"{lookups['invalid']} invalid, {plural(lookups['errors'], 'error')}; {follow_ups}; "
+        f"{plural(lookups['trips_checked'], 'trip')} checked, {lookups['trips_priced']} with a price"
+    )
+
+
+def _trips_line(coverage: Mapping[str, int], freshness: Mapping[str, Any] | None) -> str:
+    text = (
+        f"trips: {coverage['trips_total']} total, {coverage['trips_with_fares']} with a price "
+        f"({coverage['trips_verified']} verified, {coverage['trips_warming']} warming up)"
+    )
+    if freshness is not None:
+        text += f", {freshness['never_checked']} never checked"
+    return text
+
+
+def _deals_line(engine: EngineResult) -> str:
+    channels = ", ".join(f"{channel} {engine.alert_channels[channel]}" for channel in CHANNELS)
+    return f"deals: {plural(len(engine.deals), 'candidate')}, {plural(engine.alerts_sent, 'alert')} ({channels})"
+
+
+def _run_lines(outcome: RunOutcome, doc: Mapping[str, Any]) -> list[str]:
+    current = doc["current"]
+    lookups = current["lookups"]
+    started = iso_utc(cast(datetime, outcome.started_at))
+    lines = [f"SkyWatch {outcome.mode} run {started}: health {doc['health']['status']}"]
+    lines += [f"  {_provider_line(p, entry, lookups)}" for p, entry in current["by_provider"].items()]
+    lines.append(f"  {_searches_line(lookups)}")
+    if outcome.engine is not None:
+        lines.append(f"  {_trips_line(outcome.engine.coverage, doc.get('freshness'))}")
+        lines.append(f"  {_deals_line(outcome.engine)}")
+    if outcome.export is not None:
+        lines.append(f"  {_bundles_line(outcome.export)}")
+    if outcome.exit_code == EXIT_ERROR:
+        lines.append(f"  error: {outcome.error}")
+    return lines
+
+
+def _seed_lines(outcome: RunOutcome) -> list[str]:
+    result, opts = outcome.seed, outcome.options
+    if result is None or opts is None:
+        return [f"SkyWatch demo seed failed: {outcome.error}"] if outcome.error else []
+    return [
+        f"SkyWatch demo seed: {plural(result['runs'], 'replayed run')} over {plural(opts.demo_days, 'day')}",
+        f"  trips: {result['trips_total']} total, {result['verified']} verified, {result['warming_up']} warming up, "
+        f"{result['no_data']} without a price; {plural(result['deals'], 'deal')}",
+        f"  {_bundles_line(result['export'])}",
+    ]
 
 
 def format_summary(outcome: RunOutcome) -> str:
-    """Concise end-of-run summary for stdout."""
-    opts = outcome.options
-    if outcome.mode == "usage" or opts is None:
-        return ""
+    """The text for stdout (§11.1, §11.2): the gate line, then the run summary; the seed lines; or the deleted
+    paths. Empty when there is nothing to report, as after a usage error or --help."""
     if outcome.mode == "reset":
-        if outcome.exit_code != EXIT_OK:
-            return "SkyWatch reset-history: nothing deleted (confirmation required: --yes)"
-        return f"SkyWatch reset-history: deleted {len(outcome.deleted)} state file(s) under {opts.data_dir}"
+        return "\n".join(str(path) for path in outcome.deleted)
     if outcome.mode == "demo":
-        return _format_seed_summary(outcome)
-
-    doc = outcome.telemetry or {}
-    cur = doc.get("current") or {}
-    health = doc.get("health") or {}
-    req = cur.get("requests") or {}
-    lat = cur.get("latency_ms") or {}
-    providers = cur.get("by_provider") or {}
-    engine = outcome.engine
-    cov = (engine.coverage if engine is not None else None) or doc.get("coverage") or {}
-    when = iso_utc(outcome.started_at) if outcome.started_at else "?"
-    status = health.get("status", "?")
-    lines = [f"SkyWatch {outcome.mode} run {when}: health {status}" + (" (exit 1: internal error)" if outcome.exit_code == EXIT_ERROR else "")]
-    reasons = health.get("reasons") or []
-    if reasons:
-        lines.append("  reasons   " + "; ".join(str(r) for r in reasons))
-    if outcome.error and outcome.exit_code != EXIT_ERROR:
-        lines.append(f"  refused   {outcome.error}")
-    if req or lat:
-        lines.append(
-            "  requests  {t} total, {ok} ok, {e} errors, {h} x429, {r} retries; success {s}%; latency p50 {p50} ms, p95 {p95} ms".format(
-                t=req.get("total", 0),
-                ok=req.get("ok", 0),
-                e=req.get("errors", 0),
-                h=req.get("http_429", 0),
-                r=req.get("retries", 0),
-                s=cur.get("success_pct", 0.0),
-                p50=lat.get("p50", 0),
-                p95=lat.get("p95", 0),
-            )
-        )
-    if providers:
-        lines.append("  providers " + " ".join(f"{k}={v.get('status')}" for k, v in sorted(providers.items())))
-    if outcome.ingest is not None or engine is not None:
-        lines.append(
-            "  fares     {f} found, {u} routes updated".format(
-                f=len(outcome.ingest.fares) if outcome.ingest is not None else 0,
-                u=engine.routes_updated if engine is not None else 0,
-            )
-        )
-    if cov:
-        lines.append(
-            "  routes    {wf}/{rt} with fares, {v} verified, {w} warming; baseline maturity {m}%".format(
-                wf=cov.get("routes_with_fares", 0),
-                rt=cov.get("routes_total", 0),
-                v=cov.get("routes_verified", 0),
-                w=cov.get("routes_warming", 0),
-                m=engine.baseline_maturity_pct if engine is not None else doc.get("baseline_maturity_pct", 0.0),
-            )
-        )
-        lines.append(
-            "  nations   {l} live, {w} warming up, {n} no data ({g} via gateways) of {t}".format(
-                l=cov.get("live", 0),
-                w=cov.get("warming_up", 0),
-                n=cov.get("no_data", 0),
-                g=cov.get("gateway_mapped", 0),
-                t=cov.get("nations_total", 0),
-            )
-        )
-    if engine is not None:
-        order = sorted(engine.alert_channels, key=lambda c: ({"telegram": 0, "email": 1}.get(c, 2), c))
-        channels = " ".join(f"{c}={engine.alert_channels[c]}" for c in order)
-        lines.append(f"  alerts    {len(engine.deals)} alert-grade deal(s), {engine.alerts_sent} sent; {channels}")
-        for r in list(engine.deals)[:5]:
-            lines.append(f"            {_fmt_route(r)}")
-    if outcome.mode == "dry_run":
-        lines.append("  dry run   nothing written, no alerts sent")
-    elif outcome.export is not None:
-        e = outcome.export
-        lines.append(
-            f"  bundles   {opts.web_out}: {e.get('files_written', 0)} written, "
-            f"{e.get('files_unchanged', 0)} unchanged, {e.get('files_removed', 0)} removed"
-        )
-        lines.append(f"  state     {opts.data_dir}")
+        return "\n".join(_seed_lines(outcome))
+    if outcome.mode not in ("live", "dry_run", "mock"):
+        return ""
+    lines = [] if outcome.gate is None else [outcome.gate.line]
+    if outcome.telemetry is not None:
+        lines += _run_lines(outcome, outcome.telemetry)
     return "\n".join(lines)
 
 
-def _format_seed_summary(outcome: RunOutcome) -> str:
-    s = outcome.seed or {}
-    opts = outcome.options
-    if outcome.exit_code != EXIT_OK or not s:
-        return f"SkyWatch seed-demo failed: {outcome.error}"
-    cov = s.get("coverage") or {}
-    tiers = s.get("tiers") or {}
-    exp = s.get("export") or {}
-    lines = [
-        f"SkyWatch demo data seeded for {s.get('now')} (seed {s.get('seed')}, {s.get('days')} days, {s.get('telemetry_runs')} runs)",
-        "  routes    {wf}/{rt} with fares, {v} verified, {w} warming; baseline maturity {m}%".format(
-            wf=cov.get("routes_with_fares", 0),
-            rt=cov.get("routes_total", 0),
-            v=cov.get("routes_verified", 0),
-            w=cov.get("routes_warming", 0),
-            m=s.get("baseline_maturity_pct", 0.0),
-        ),
-        "  nations   {l} live, {w} warming up, {n} no data of {t}".format(
-            l=cov.get("live", 0), w=cov.get("warming_up", 0), n=cov.get("no_data", 0), t=cov.get("nations_total", 0)
-        ),
-        "  tiers     " + ", ".join(f"{k} {v}" for k, v in tiers.items()),
-        f"  bundles   {s.get('web_out')}: {exp.get('files_written', 0)} written, "
-        f"{exp.get('files_unchanged', 0)} unchanged, {exp.get('files_removed', 0)} removed",
-        f"  state     {opts.data_dir if opts else s.get('data_dir')} (demo only; live data/ untouched)",
-        "  next      cd web && npm run dev",
-    ]
-    return "\n".join(lines)
+# ---- entry points ---------------------------------------------------------------------------------------------
 
 
-# --------------------------------------------------------------------------- entry points
-def execute(
-    opts: RunOptions,
-    *,
-    env: Mapping[str, str] | None = None,
-    transport: Any = None,
-    notifier: Any = None,
-    sleep: SleepFn | None = None,
-    clock: ClockFn | None = None,
-) -> RunOutcome:
-    if opts.mode == "reset":
-        return reset_history(opts)
+def _configure_logging(level: str) -> None:
+    root = logging.getLogger()
+    if not root.handlers:  # an embedding program, or pytest, keeps its own handlers
+        logging.basicConfig(
+            level=level,
+            format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+            datefmt="%H:%M:%S",
+            stream=sys.stderr,
+        )
+    logging.getLogger("skywatch").setLevel(level)
+    # httpx logs every request URL at INFO; no URL may reach the log.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+def cli(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None, **hooks: Any) -> RunOutcome:
+    """Parse `argv`, run the chosen mode and return what it did; prints nothing but the help and argparse errors.
+
+    `env` stands in for os.environ. The hooks (`transport`, `notifier`, `sleep`, `clock`) go to run_pipeline.
+    """
     try:
-        settings = load_settings(opts.settings_path, env=env)
-    except Exception as exc:
-        log.error("cannot load settings: %s", exc)
-        return RunOutcome(EXIT_ERROR, opts.mode, options=opts, error=f"{type(exc).__name__}: {exc}")
-    if opts.mode == "demo":
-        return run_seed_demo(opts, settings)
-    return run_pipeline(opts, settings, env=env, transport=transport, notifier=notifier, sleep=sleep, clock=clock)
-
-
-def cli(
-    argv: Sequence[str] | None = None,
-    *,
-    env: Mapping[str, str] | None = None,
-    transport: Any = None,
-    notifier: Any = None,
-    sleep: SleepFn | None = None,
-    clock: ClockFn | None = None,
-) -> RunOutcome:
-    """Parse ``argv`` and run. Test hooks: ``env`` (instead of os.environ), ``transport`` (httpx),
-    ``notifier`` (engine.Notifier; also enables alerts in --mock-api), ``sleep`` / ``clock``."""
-    parser = build_parser()
-    try:
-        ns = parser.parse_args(list(argv) if argv is not None else None)
-    except SystemExit as exc:  # --help, or an argparse usage error (already printed)
-        code = exc.code if isinstance(exc.code, int) else EXIT_USAGE
-        return RunOutcome(code, "usage")
-    configure_logging(ns.log_level)
+        ns = build_parser().parse_args(None if argv is None else list(argv))
+    except SystemExit as exc:  # --help, or a usage error that argparse has printed
+        return RunOutcome(exc.code if isinstance(exc.code, int) else EXIT_USAGE, "usage")
+    _configure_logging(ns.log_level)
     try:
         opts = resolve_options(ns)
     except UsageError as exc:
         log.error("%s", exc)
         return RunOutcome(EXIT_USAGE, "usage", error=str(exc))
-    return execute(opts, env=env, transport=transport, notifier=notifier, sleep=sleep, clock=clock)
+    if opts.mode == "reset":
+        return reset_history(opts)
+    env = os.environ if env is None else env
+    try:
+        settings = load_settings(opts.settings_path, env=env)
+    except Exception as exc:  # ConfigError, or an unreadable file: exit code 1 and nothing recorded
+        log.error("cannot load the settings: %s", exc)
+        return RunOutcome(EXIT_ERROR, opts.mode, options=opts, error=f"{type(exc).__name__}: {exc}")
+    if opts.mode == "demo":
+        return run_seed_demo(opts, settings)
+    return run_pipeline(opts, settings, env=env, **hooks)
 
 
 def main(argv: Sequence[str] | None = None, **hooks: Any) -> int:
+    """Run the CLI, print its summary to stdout and return the exit code."""
     outcome = cli(argv, **hooks)
     summary = format_summary(outcome)
     if summary:

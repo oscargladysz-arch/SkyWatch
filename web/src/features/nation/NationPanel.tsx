@@ -1,26 +1,41 @@
-import { LoaderCircle, RotateCw, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { useEffect, useRef } from 'react'
-import type { SummaryBundle } from '../../types/bundles'
-import { useNationBundle } from '../../lib/data'
-import { usePrefersReducedMotion } from '../../lib/hooks'
-import { NationDetail, NationHeader } from './NationDetail'
+import type { NationSummary, SummaryBundle, TelemetryDoc } from '../../types/bundles'
+import { LoadError, Loading, StatePanel, Upgrading } from '../../components/DataState'
+import { type DataError, useNationBundle } from '../../lib/data'
+import { useNow, usePrefersReducedMotion } from '../../lib/hooks'
+import { scrapesPerRound } from '../../lib/schedule'
+import { NationDetail } from './NationDetail'
+
+/** Ages of prices ("checked 3 days ago") count from a clock that ticks once a minute. */
+const CLOCK_MS = 60_000
 
 interface NationPanelProps {
   iso2: string
   focusedCity: string | null
   summary: SummaryBundle
-  originNames: Readonly<Record<string, string>>
+  /** The newest telemetry, as the status strip shows it; null without one. */
+  telemetry: TelemetryDoc | null
   onClose: () => void
   onToggleCity: (code: string) => void
 }
 
-export function NationPanel({ iso2, focusedCity, summary, originNames, onClose, onToggleCity }: NationPanelProps) {
+/** What the panel shows in place of the cities while the nation file loads or after it failed (§10.1). */
+function NationFileState({ nation, error, onRetry }: { nation: NationSummary; error: DataError | null; onRetry: () => void }) {
+  if (error === null) return <Loading label={`Loading ${nation.name}…`} />
+  if (error.kind === 'missing') return <StatePanel title={`There is no data file for ${nation.name} yet.`} />
+  if (error.kind === 'upgrade') return <Upgrading onCheck={onRetry} />
+  return <LoadError title={`Could not load ${nation.name}.`} error={error.message} onRetry={onRetry} />
+}
+
+export function NationPanel({ iso2, focusedCity, summary, telemetry, onClose, onToggleCity }: NationPanelProps) {
   const nation = summary.nations.find((n) => n.iso2 === iso2) ?? null
-  const { bundle, error, loading, retry } = useNationBundle(nation ? iso2 : null, summary.generated_at)
+  const { bundle, error, retry } = useNationBundle(nation ? iso2 : null, summary.generated_at)
+  const nowMs = useNow(CLOCK_MS)
+  const scrapes = scrapesPerRound(summary.stats.trips_total, summary.settings.searches_per_scrape, telemetry?.lookups ?? null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const reducedMotion = usePrefersReducedMotion()
-  const requiredDays = summary.settings.min_baseline_days
 
   // New nation: start at the top and move keyboard focus to its heading.
   useEffect(() => {
@@ -46,49 +61,28 @@ export function NationPanel({ iso2, focusedCity, summary, originNames, onClose, 
         <X aria-hidden className="size-4" />
       </button>
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        {!nation ? (
+        {nation ? (
+          <NationDetail
+            nation={nation}
+            bundle={bundle}
+            calendar={summary.calendar}
+            settings={summary.settings}
+            scrapes={scrapes}
+            nowMs={nowMs}
+            focusedCity={focusedCity}
+            onToggleCity={onToggleCity}
+            headingRef={headingRef}
+            status={<NationFileState nation={nation} error={error} onRetry={retry} />}
+          />
+        ) : (
           <div className="px-4 py-6 text-xs text-ink-2">
             <h2 ref={headingRef} tabIndex={-1} className="mb-1 text-sm font-bold text-ink outline-none">
               Unknown nation code
             </h2>
             <p>
-              No tracked nation has the code <span className="num text-ink">{iso2}</span>. Pick one from the directory.
+              No watched nation has the code <span className="num text-ink">{iso2}</span>. Pick one from the directory.
             </p>
           </div>
-        ) : bundle ? (
-          <NationDetail
-            bundle={bundle}
-            originNames={originNames}
-            requiredDays={requiredDays}
-            focusedCity={focusedCity}
-            onToggleCity={onToggleCity}
-            headingRef={headingRef}
-          />
-        ) : (
-          <>
-            <NationHeader nation={nation} requiredDays={requiredDays} headingRef={headingRef} />
-            <div className="px-4 py-6 text-xs text-ink-2" aria-live="polite">
-              {error ? (
-                <div className="space-y-2">
-                  <p>
-                    Couldn&apos;t load the city details for {nation.name}: {error.message}.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={retry}
-                    className="inline-flex items-center gap-1.5 rounded border border-line-strong px-2 py-1 text-ink hover:border-ink-3"
-                  >
-                    <RotateCw aria-hidden className="size-3.5" /> Try again
-                  </button>
-                </div>
-              ) : loading ? (
-                <p className="inline-flex items-center gap-2">
-                  <LoaderCircle aria-hidden className="size-4 animate-spin text-ink-3" /> Loading {nation.city_count}{' '}
-                  {nation.city_count === 1 ? 'city' : 'cities'}…
-                </p>
-              ) : null}
-            </div>
-          </>
         )}
       </div>
     </aside>

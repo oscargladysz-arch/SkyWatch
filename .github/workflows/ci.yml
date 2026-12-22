@@ -39,7 +39,7 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements-dev.txt
 
-      # Offline suite: includes the strict 167-nation + 6-origin registry test.
+      # Offline suite: includes the registry test of the 119 nations and 6 origins.
       - name: pytest
         run: python -m pytest
 

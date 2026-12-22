@@ -1,33 +1,38 @@
-/** 167-nation directory: search, region + status filters and sort orders (pure, tested). */
-import type { GlobePoint, NationSummary } from '../types/bundles'
+/**
+ * Nation directory (ARCHITECTURE.md §10.6): search, region, trip type and status filters, and sort
+ * orders (pure, tested). The trip of a row is chosen like the arcs of the globe, so the two agree.
+ */
+import type { GlobeArc, GlobePoint, NationSummary, TripRef, TripType } from '../types/bundles'
 import { isDeal } from './deals'
+import { type TripFilter, bestTrip, cheapestTrip } from './globeData'
 
 export type StatusFilter = 'all' | 'deals' | 'has-data' | 'warming' | 'no-data'
-export type SortKey = 'best-deal' | 'cheapest' | 'alpha' | 'most-cities'
+export type SortKey = 'best-deal' | 'cheapest' | 'alpha' | 'most-trips'
 
 export const STATUS_FILTERS: ReadonlyArray<{ value: StatusFilter; label: string }> = [
   { value: 'all', label: 'All statuses' },
-  { value: 'deals', label: 'Deals Only' },
-  { value: 'has-data', label: 'Has Data' },
-  { value: 'warming', label: 'Warming Up' },
-  { value: 'no-data', label: 'No Data' },
+  { value: 'deals', label: 'Deals only' },
+  { value: 'has-data', label: 'Has a price' },
+  { value: 'warming', label: 'Warming up' },
+  { value: 'no-data', label: 'No price' },
 ]
 
 export const SORT_KEYS: ReadonlyArray<{ value: SortKey; label: string }> = [
-  { value: 'best-deal', label: 'Best Deal %' },
-  { value: 'cheapest', label: 'Cheapest Fare' },
+  { value: 'best-deal', label: 'Best deal %' },
+  { value: 'cheapest', label: 'Cheapest price' },
   { value: 'alpha', label: 'Alphabetical' },
-  { value: 'most-cities', label: 'Most Cities' },
+  { value: 'most-trips', label: 'Most trips' },
 ]
 
 export interface DirectoryQuery {
   search: string
   region: string // 'all' or a region name
+  trip: TripFilter
   status: StatusFilter
   sort: SortKey
 }
 
-export const DEFAULT_QUERY: DirectoryQuery = { search: '', region: 'all', status: 'all', sort: 'best-deal' }
+export const DEFAULT_QUERY: DirectoryQuery = { search: '', region: 'all', trip: 'all', status: 'all', sort: 'best-deal' }
 
 /** Lowercase, strip diacritics and punctuation so 'cote' finds "Côte d'Ivoire". */
 export function normalizeText(value: string): string {
@@ -39,7 +44,7 @@ export function normalizeText(value: string): string {
     .trim()
 }
 
-/** Searchable text per nation: name, ISO2, region, plus every monitored city name and code. */
+/** Searchable text per nation: name, ISO2, region, plus the name and code of every city. */
 export function buildSearchIndex(nations: readonly NationSummary[], points: readonly GlobePoint[]): Map<string, string> {
   const cityNames = new Map<string, string[]>()
   for (const p of points) {
@@ -55,18 +60,46 @@ export function buildSearchIndex(nations: readonly NationSummary[], points: read
   return index
 }
 
-export function matchesStatus(n: NationSummary, status: StatusFilter): boolean {
+/** The trip types each nation's cities are eligible for (GlobePoint.eligible), by ISO2. */
+export function eligibleTripsByNation(points: readonly GlobePoint[]): Map<string, Set<TripType>> {
+  const eligible = new Map<string, Set<TripType>>()
+  for (const p of points) {
+    const types = eligible.get(p.iso2) ?? new Set<TripType>()
+    for (const t of p.eligible) types.add(t)
+    eligible.set(p.iso2, types)
+  }
+  return eligible
+}
+
+/** Every trip with a price, by ISO2: the arcs of the globe. */
+export function tripsByNation(arcs: readonly GlobeArc[]): Map<string, TripRef[]> {
+  const trips = new Map<string, TripRef[]>()
+  for (const a of arcs) {
+    const own = trips.get(a.iso2)
+    if (own) own.push(a)
+    else trips.set(a.iso2, [a])
+  }
+  return trips
+}
+
+/** A nation is listed for a trip type only when one of its cities is eligible for it. */
+export function matchesTrip(n: NationSummary, trip: TripFilter, eligible: ReadonlyMap<string, ReadonlySet<TripType>>): boolean {
+  return trip === 'all' || (eligible.get(n.iso2)?.has(trip) ?? false)
+}
+
+/** Reads the best trip of a nation: it warms up while none of its trips has a deal score. */
+function matchesStatus(best: TripRef | null, status: StatusFilter): boolean {
   switch (status) {
     case 'all':
       return true
     case 'deals':
-      return isDeal(n.best_deal)
+      return isDeal(best)
     case 'has-data':
-      return n.coverage !== 'NO_DATA'
+      return best !== null
     case 'warming':
-      return n.coverage === 'WARMING_UP'
+      return best?.status === 'WARMING_UP'
     case 'no-data':
-      return n.coverage === 'NO_DATA'
+      return best === null
   }
 }
 
@@ -78,47 +111,63 @@ export function matchesSearch(n: NationSummary, search: string, index: Map<strin
   return q.split(' ').every((word) => hay.includes(` ${word}`))
 }
 
-const byName = (a: NationSummary, b: NationSummary) => a.name.localeCompare(b.name, 'en')
-const coverageRank: Record<NationSummary['coverage'], number> = { LIVE: 0, WARMING_UP: 1, NO_DATA: 2 }
+/** One row: a nation and the trip it shows. */
+export interface DirectoryRow {
+  nation: NationSummary
+  trip: TripRef | null
+}
 
-export function compareNations(sort: SortKey): (a: NationSummary, b: NationSummary) => number {
+const byName = (a: DirectoryRow, b: DirectoryRow) => a.nation.name.localeCompare(b.nation.name, 'en')
+
+/** Cheaper first; a row without a price after the others. */
+function byPrice(a: TripRef | null, b: TripRef | null): number {
+  if (a && b) return a.price_usd - b.price_usd
+  return a ? -1 : b ? 1 : 0
+}
+
+/** Sorts on the trip each row shows; ties are alphabetical. */
+function compareRows(sort: SortKey): (a: DirectoryRow, b: DirectoryRow) => number {
   switch (sort) {
     case 'alpha':
       return byName
-    case 'most-cities':
-      return (a, b) => b.city_count - a.city_count || byName(a, b)
+    case 'most-trips':
+      return (a, b) => b.nation.trips_total - a.nation.trips_total || byName(a, b)
     case 'cheapest':
-      return (a, b) => {
-        const pa = a.cheapest?.price_usd ?? Number.POSITIVE_INFINITY
-        const pb = b.cheapest?.price_usd ?? Number.POSITIVE_INFINITY
-        return pa - pb || byName(a, b)
-      }
+      return (a, b) => byPrice(a.trip, b.trip) || byName(a, b)
     case 'best-deal':
       return (a, b) => {
-        const da = a.best_deal?.drop_pct ?? null
-        const db = b.best_deal?.drop_pct ?? null
+        const da = a.trip?.scores.drop_pct ?? null
+        const db = b.trip?.scores.drop_pct ?? null
         if (da !== null && db !== null) return db - da || byName(a, b)
         if (da !== null) return -1
         if (db !== null) return 1
-        // No verified deal on either side: warming (more history first) before no-data.
-        return coverageRank[a.coverage] - coverageRank[b.coverage] || b.warmup_days - a.warmup_days || byName(a, b)
+        // Rows without a deal score follow the others, by price.
+        return byPrice(a.trip, b.trip) || byName(a, b)
       }
   }
 }
 
-export function queryNations(
+/**
+ * The rows of a query, in order. A row shows the best trip of its nation, or its best trip of the chosen type.
+ * Sorted by price it shows the cheapest one, but not with "Deals only", where every row has to show a deal.
+ */
+export function directoryRows(
   nations: readonly NationSummary[],
+  trips: ReadonlyMap<string, readonly TripRef[]>,
   query: DirectoryQuery,
   index: Map<string, string>,
-): NationSummary[] {
-  return nations
-    .filter(
-      (n) =>
-        (query.region === 'all' || n.region === query.region) &&
-        matchesStatus(n, query.status) &&
-        matchesSearch(n, query.search, index),
-    )
-    .sort(compareNations(query.sort))
+  eligible: ReadonlyMap<string, ReadonlySet<TripType>>,
+): DirectoryRow[] {
+  const showCheapest = query.sort === 'cheapest' && query.status !== 'deals'
+  const rows: DirectoryRow[] = []
+  for (const nation of nations) {
+    if (query.region !== 'all' && nation.region !== query.region) continue
+    if (!matchesTrip(nation, query.trip, eligible) || !matchesSearch(nation, query.search, index)) continue
+    const own = (trips.get(nation.iso2) ?? []).filter((t) => query.trip === 'all' || t.trip === query.trip)
+    const best = bestTrip(own)
+    if (matchesStatus(best, query.status)) rows.push({ nation, trip: showCheapest ? cheapestTrip(own) : best })
+  }
+  return rows.sort(compareRows(query.sort))
 }
 
 /** Regions in first-appearance (master) order. */

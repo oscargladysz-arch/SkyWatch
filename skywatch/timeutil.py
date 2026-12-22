@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 
 def utcnow() -> datetime:
@@ -28,17 +28,6 @@ def parse_iso(value: str) -> datetime:
     return ensure_utc(datetime.fromisoformat(v))
 
 
-def parse_date(value: str) -> date:
-    """Parse 'YYYY-MM-DD' (also accepts a full ISO datetime and takes its calendar date as written)."""
-    return date.fromisoformat(value.strip()[:10])
-
-
-def day_str(d: date | datetime) -> str:
-    if isinstance(d, datetime):
-        d = ensure_utc(d).date()
-    return d.isoformat()
-
-
 def today_utc(now: datetime) -> str:
     """Observation day for history series = UTC calendar date of the run (ARCHITECTURE.md §7.1)."""
     return ensure_utc(now).date().isoformat()
@@ -48,19 +37,9 @@ def hours_between(earlier: datetime, later: datetime) -> float:
     return (ensure_utc(later) - ensure_utc(earlier)).total_seconds() / 3600.0
 
 
-def cron_minute(cron: str | None) -> int:
-    """Minute field of a five-field cron expression when it is a plain number, else 0."""
-    fields = (cron or "").split()
-    return int(fields[0]) % 60 if len(fields) == 5 and fields[0].isdigit() else 0
-
-
-def next_cadence_run(now: datetime, cadence_hours: int = 6, minute: int = 0) -> datetime:
-    """Next nominal fire time of cron 'M */N * * *' (N = cadence_hours, M = minute) strictly after
-    `now` (UTC). Like cron's */N, the slots restart at 00:M every day."""
-    now = ensure_utc(now)
-    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    for hour in range(0, 24, max(1, int(cadence_hours))):
-        slot = day + timedelta(hours=hour, minutes=minute)
-        if slot > now:
-            return slot
-    return day + timedelta(days=1, minutes=minute)
+def due_from(last_start: datetime | None, cadence_hours: int, tolerance_minutes: int) -> datetime | None:
+    """When the cadence gate opens again (§11.1): `last_start`, the start of the newest run that counts, plus
+    `cadence_hours`, minus `tolerance_minutes`, in UTC. None when `last_start` is None, which means due now."""
+    if last_start is None:
+        return None
+    return ensure_utc(last_start) + timedelta(hours=cadence_hours) - timedelta(minutes=tolerance_minutes)

@@ -8,5 +8,5 @@
 {"iata":"DCA","lat":38.8512,"lon":-77.0402,"metro":"WAS","name":"Ronald Reagan Washington National Airport","short_name":"Washington National","tz":"America/New_York"}
 ],
 "schema_version":1,
-"source":"SkyWatch spec v1. FROZEN: exact coordinates from the spec. 'metro' = Travelpayouts city code (BWI is its own city in Travelpayouts reference data, verified 2026-11-29)."
+"source":"The owner's six home airports. 'metro' is the city code of Travelpayouts, where BWI is a city of its own. tests/test_registry_integrity.py holds the list a second time."
 }

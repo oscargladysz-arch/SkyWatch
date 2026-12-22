@@ -18,7 +18,7 @@ TIER_COLORS: dict[str, str] = {
 }
 
 # Muted colors for non-scored states.
-WARMING_COLOR = "#22D3EE"  # muted cyan for WARMING_UP routes in strict mode (UI may lower opacity)
+WARMING_COLOR = "#22D3EE"  # muted cyan for warming-up trips (UI may lower opacity)
 NO_DATA_COLOR = "#475569"  # slate
 
 # (deal_score, hex). Stops sit at tier midpoints so tier centres match tier colors exactly.

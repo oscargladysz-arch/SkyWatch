@@ -1,22 +1,25 @@
-# SkyWatch: scrape fares every hour, commit state + bundles, build the dashboard, deploy to GitHub Pages.
-# Contract: ARCHITECTURE.md §12. Setup steps: SETUP.md.
+# SkyWatch scrape and deploy. The trigger is hourly, and the gate of --if-due lets a scheduled run scrape
+# about every six hours. A run that scrapes commits data/ and the bundles, builds the dashboard and
+# deploys it to GitHub Pages.
+# Details: ARCHITECTURE.md §12. Setup steps: SETUP.md.
 name: Scrape & Deploy
 
 on:
   schedule:
-    # Hourly at :17 UTC; keep in sync with schedule.cron in config/settings.yaml. The odd minute
-    # avoids the top of the hour, when GitHub's scheduler is busiest and most likely to start runs
-    # late or drop them. GitHub also disables schedules after 60 days without repository activity
-    # (see SETUP.md).
+    # Hourly at :17 UTC; must equal schedule.cron in config/settings.yaml. GitHub starts only one to
+    # five of the 24 hourly triggers a day, so the trigger stays hourly and the CLI gate enforces the
+    # cadence of one scrape about every six hours (ARCHITECTURE.md §11.1). The odd minute avoids the top
+    # of the hour, when GitHub's scheduler is busiest and most likely to start runs late or drop them.
+    # GitHub also disables schedules after 60 days without repository activity (see SETUP.md).
     - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Dry run: fetch + score only. Writes no state, sends no alerts, skips the commit.'
+        description: 'Dry run: search and score only. Writes no state, sends no alerts, skips the commit.'
         type: boolean
         default: false
       send_alerts:
-        description: 'Send Telegram / email alerts for new deals'
+        description: 'Send Telegram and email alerts for new deals.'
         type: boolean
         default: true
 
@@ -33,14 +36,21 @@ jobs:
   scrape:
     name: Scrape, commit & build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       scrape_outcome: ${{ steps.scrape.outcome }}
-      pages_artifact_id: ${{ steps.pages.outputs.artifact_id }}
+      pages_outcome: ${{ steps.pages.outcome }}
+      # One name per attempt: deploy-pages stops when a run holds two artifacts of one name, which is
+      # what a re-run would leave.
+      pages_artifact_name: github-pages-${{ github.run_attempt }}
     steps:
+      # The tip of the branch, not the commit the event was created for: a run that waited in the
+      # concurrency group must see the previous run's data commit, or the gate would let it scrape a
+      # second time inside one cadence period.
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.ref_name }}
           fetch-depth: 1
 
       - name: Set up Python 3.12
@@ -53,16 +63,19 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install -r requirements.txt
 
-      # Missing secrets resolve to empty strings; the pipeline treats them as "not configured",
-      # logs that clearly and still exits 0 (health ERROR without TRAVELPAYOUTS_TOKEN).
-      # A crash exits 1; the steps below then redeploy the previous data and fail the job.
+      # A run sends at most 250 searches, one at a time with a pause between them, which takes about 17
+      # minutes. When the source is slow, no request starts 20 minutes or later after the first one; 30
+      # minutes also cover the last answer, the scoring, the alerts and the export (ARCHITECTURE.md §12.1).
+      # Missing alert secrets resolve to empty strings: the channel is "not configured" and the run
+      # still exits 0. The live guard opens only on a GitHub-hosted runner (§5.7), and this workflow
+      # never sets SKYWATCH_ALLOW_LIVE, RUNNER_ENVIRONMENT or ACT. The CLI writes ran=true or ran=false
+      # to GITHUB_OUTPUT. A crash exits 1; the steps below then restore the bundles, commit data/ when
+      # the run wrote ran=true, redeploy and fail the job.
       - name: Scrape, score & export
         id: scrape
         continue-on-error: true
-        timeout-minutes: 20
+        timeout-minutes: 30
         env:
-          TRAVELPAYOUTS_TOKEN: ${{ secrets.TRAVELPAYOUTS_TOKEN }}
-          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
@@ -74,6 +87,8 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           SMTP_FROM: ${{ secrets.SMTP_FROM }}
           DASHBOARD_URL_OVERRIDE: ${{ vars.SKYWATCH_DASHBOARD_URL }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           DRY_RUN: ${{ inputs.dry_run }}
           SEND_ALERTS: ${{ inputs.send_alerts }}
         run: |
@@ -89,19 +104,42 @@ jobs:
           fi
           export SKYWATCH_DASHBOARD_URL
           echo "Dashboard URL: ${SKYWATCH_DASHBOARD_URL}"
-
           args=()
+          # A run that was started by hand scrapes at once. Every other run asks the gate first, and so does
+          # a re-run, whatever started it: an earlier attempt may have scraped already.
+          if [ "${EVENT_NAME}" = "schedule" ] || [ "${RUN_ATTEMPT:-1}" != "1" ]; then args+=(--if-due); fi
           if [ "${DRY_RUN}" = "true" ]; then args+=(--dry-run); fi
-          # Scheduled runs have no inputs: SEND_ALERTS is empty there, so alerts stay on.
           if [ "${SEND_ALERTS}" = "false" ]; then args+=(--no-alerts); fi
           python -m skywatch.run "${args[@]}"
 
+      # Tracked bundles are restored, bundles the run added are removed, and data/ stays as the run left
+      # it. The page keeps the old prices but gets the record of this run, if there is one, so that it shows
+      # its health. A telemetry file that the run did not write may be one that it refused, so the page does
+      # not get that. The first guard skips the checkout while no bundle is tracked, which holds until the
+      # first good scrape: a plain checkout fails there with a pathspec error, and a failed step here would
+      # skip the commit of the run's ERROR record.
+      - name: Restore the previous bundles after a failed scrape
+        if: steps.scrape.outcome == 'failure'
+        run: |
+          if git ls-files --error-unmatch -- web/public/data >/dev/null 2>&1; then git checkout -- web/public/data; fi
+          git clean -fdq -- web/public/data
+          if [ -f web/public/data/telemetry.json ] && [ -n "$(git status --porcelain -- data/telemetry.json)" ]; then
+            cp data/telemetry.json web/public/data/telemetry.json
+          fi
+
+      # This step also runs after a failed scrape that wrote ran=true: the gate reads the committed
+      # telemetry, so a run that sent requests must leave its record (ARCHITECTURE.md §11.1). After a
+      # failed scrape only data/ and the page's copy of the telemetry can have changes. The implicit
+      # success() skips this step when the restore failed. mkdir: git add stops with a pathspec error for a
+      # directory that does not exist and has no tracked file, as after a failed run while nothing is
+      # committed under data/ or web/public/data/ yet.
       - name: Commit data/ + web/public/data/
-        if: steps.scrape.outcome == 'success' && inputs.dry_run != true && github.ref == 'refs/heads/main'
+        if: steps.scrape.outputs.ran == 'true' && inputs.dry_run != true && github.ref == 'refs/heads/main'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # data/demo/ and data/cache/ are .gitignored, so they are never staged.
+          mkdir -p data web/public/data
           git add -A -- data web/public/data
           if git diff --cached --quiet; then
             echo "No data changes to commit."
@@ -120,14 +158,11 @@ jobs:
           echo "::error::Could not push the data commit after 5 attempts."
           exit 1
 
-      - name: Restore the previous data after a failed scrape
-        if: steps.scrape.outcome == 'failure'
-        run: |
-          echo "::warning::The scrape failed; redeploying the previously committed data."
-          git checkout -- data web/public/data 2>/dev/null || true
-          git clean -fdq -- data web/public/data || true
-
+      # A run that the gate found not due (ran=false) builds and deploys nothing. A re-run always builds:
+      # when an earlier attempt committed its data and then failed to build or deploy, the gate says "not
+      # due", and the re-run would otherwise end green with the old site.
       - name: Set up Node 24
+        if: steps.scrape.outputs.ran == 'true' || steps.scrape.outcome == 'failure' || github.run_attempt != 1
         uses: actions/setup-node@v7
         with:
           # Node 24 LTS, not 20: Node 20 reached end-of-life in April 2026 (GitHub removed it from
@@ -137,33 +172,37 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - name: Install web dependencies
+        if: steps.scrape.outputs.ran == 'true' || steps.scrape.outcome == 'failure' || github.run_attempt != 1
         working-directory: web
         run: npm ci
 
       - name: Build dashboard
+        if: steps.scrape.outputs.ran == 'true' || steps.scrape.outcome == 'failure' || github.run_attempt != 1
         working-directory: web
         run: npm run build
 
-      # Requested pair was upload-pages-artifact@v3 + deploy-pages@v4. Both depend on the Node 20
-      # runtime GitHub removed on 2026-09-23 (deploy-pages@v4 declares node20; upload-pages-artifact@v3
-      # wraps upload-artifact@v4). The current majors (v5 + v5) run on Node 24.
+      # Not older majors of upload-pages-artifact and deploy-pages: they need the Node 20 runtime, which
+      # GitHub removed from its runners in September 2026. The v5 majors of both run on Node 24.
       - name: Upload Pages artifact
         id: pages
+        if: steps.scrape.outputs.ran == 'true' || steps.scrape.outcome == 'failure' || github.run_attempt != 1
         uses: actions/upload-pages-artifact@v5
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: web/dist
 
       - name: Fail the job if the scrape failed
         if: steps.scrape.outcome == 'failure'
         run: |
-          echo "::error::The scrape step failed (see its log). The previous data is being redeployed."
+          echo "::error::The scrape step failed (see its log). The previous bundles are being redeployed."
           exit 1
 
   deploy:
     name: Deploy to GitHub Pages
     needs: scrape
-    # Runs even when the scrape job failed (it redeploys the previous data), as long as a site was built.
-    if: ${{ !cancelled() && needs.scrape.outputs.pages_artifact_id != '' && github.ref == 'refs/heads/main' }}
+    # This job also runs when the scrape job failed, to redeploy the previous bundles, as long as a site
+    # was built.
+    if: ${{ !cancelled() && needs.scrape.outputs.pages_outcome == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -173,3 +212,5 @@ jobs:
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.scrape.outputs.pages_artifact_name }}

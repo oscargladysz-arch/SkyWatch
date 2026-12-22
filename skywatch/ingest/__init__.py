@@ -1,11 +1,6 @@
-"""Fare ingestion (Agent 1): Travelpayouts Data API v3 + optional SerpApi Google Travel Explore.
+"""Fare ingestion from Kiwi.com's public MCP server (ARCHITECTURE.md §5).
 
-Modules: ``http`` (pacing, retries, telemetry), ``travelpayouts`` / ``serpapi`` (endpoint calls),
-``normalize`` (rows -> ``Fare``), ``filters`` (long-weekend rules), ``scan_state`` (gap-fill
-rotation) and ``pipeline`` (``run_ingestion``). See ARCHITECTURE.md §5.
+Modules: ``http`` (the HTTP client of one run), ``wire`` (messages), ``plan`` (what a run asks for), ``provider``
+(what the source did), ``kiwi`` (the search loop) and ``pipeline`` (``run_ingestion``). Callers import from the
+submodule that defines a name.
 """
-
-from .filters import classify_trip
-from .pipeline import run_ingestion
-
-__all__ = ["classify_trip", "run_ingestion"]

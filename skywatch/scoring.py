@@ -1,6 +1,6 @@
 """Historical scoring math (ARCHITECTURE.md §7.1, §7.4, §7.5). Pure functions, no I/O.
 
-Every route is scored with exactly the same formulas against its *own* history; there are no
+Every trip is scored with exactly the same formulas against its *own* history; there are no
 regional weights anywhere in this module.
 
 Rounding: every 1-decimal value is rounded **half-up** (away from zero on exact ties) with exact
@@ -11,15 +11,17 @@ decimal arithmetic, so ``4.95 -> 5.0`` and ``56.25 -> 56.3`` regardless of binar
 from __future__ import annotations
 
 import bisect
+import math
 import statistics
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
+from fractions import Fraction
 from typing import Any
 
 from .colors import score_color
-from .models import DealTier, TripWindow
+from .models import DealTier, TripType
 
 DEFAULT_CLAMP_PCT: float = 40.0
 
@@ -35,10 +37,8 @@ ALL_TIERS: tuple[DealTier, ...] = ("STEAL", "GREAT_DEAL", "GOOD_DEAL", "TYPICAL"
 
 #: Upper edges (km) of the provisional distance bands: [0,2500) [2500,5000) ... [12500, inf).
 DISTANCE_BAND_EDGES_KM: tuple[float, ...] = (2500.0, 5000.0, 7500.0, 10000.0, 12500.0)
-#: Below this many peers in a (band, window) group, rank against the whole window instead.
+#: Below this many peers in a (trip type, band) group, rank against the whole trip type instead.
 MIN_BAND_PEERS = 5
-PPK_WEIGHT = 0.6
-SPREAD_WEIGHT = 0.4
 
 _ONE_DP = Decimal("0.1")
 
@@ -67,7 +67,7 @@ def _clamp(value: Decimal, lo: Decimal, hi: Decimal) -> Decimal:
 
 # --------------------------------------------------------------------------- §7.4 formulas
 def compute_drop_pct(median: float, price: float) -> float:
-    """``round((M - P) / M * 100, 1)``; positive means cheaper than the route's normal price.
+    """``round((M - P) / M * 100, 1)``; positive means cheaper than the trip's normal price.
 
     Computed with exact decimal arithmetic so ties such as 4.95 always round up to 5.0.
     """
@@ -75,7 +75,7 @@ def compute_drop_pct(median: float, price: float) -> float:
     if m <= 0:
         raise ValueError(f"median must be positive, got {median!r}")
     drop = (m - _dec(price)) / m * 100
-    return float(drop.quantize(_ONE_DP, rounding=ROUND_HALF_UP))
+    return float(drop.quantize(_ONE_DP, rounding=ROUND_HALF_UP)) + 0.0  # 0.0 for a drop that rounds to -0.0
 
 
 def deal_score(drop_pct: float, clamp_pct: float = DEFAULT_CLAMP_PCT) -> float:
@@ -140,48 +140,30 @@ def distance_band(km: float) -> int:
     return bisect.bisect_right(DISTANCE_BAND_EDGES_KM, float(km))
 
 
-def percentile_scores(values: Sequence[float]) -> list[float]:
-    """``100 * (1 - rank)`` for each value against the whole group (lower value => higher score).
+def percentile_scores(values: Sequence[float]) -> list[Fraction]:
+    """``100 * (1 - rank)`` for each value against the whole group (lower value => higher score), as exact fractions.
 
     ``rank = (count(v < x) + 0.5 * (count(v == x) - 1)) / (n - 1)``; a group of one scores 50.
     """
     n = len(values)
-    if n == 0:
-        return []
     if n == 1:
-        return [50.0]
+        return [Fraction(50)]
     ordered = sorted(values)
-    out: list[float] = []
+    out: list[Fraction] = []
     for x in values:
         lo = bisect.bisect_left(ordered, x)
         hi = bisect.bisect_right(ordered, x)
-        rank = (lo + 0.5 * (hi - lo - 1)) / (n - 1)
-        out.append(100.0 * (1.0 - rank))
+        rank = (lo + Fraction(hi - lo - 1, 2)) / (n - 1)
+        out.append(100 * (1 - rank))
     return out
-
-
-def spread_score(price: float, city_prices: Sequence[float], clamp_pct: float = DEFAULT_CLAMP_PCT) -> float:
-    """Price vs the median of the same city's current prices across origins (same window).
-
-    With >= 2 prices: ``clamp(50 + spread_pct * 50 / clamp_pct, 0, 100)`` where
-    ``spread_pct = (city_median - P) / city_median * 100``. Otherwise 50.
-    """
-    if len(city_prices) < 2:
-        return 50.0
-    med = float(statistics.median(city_prices))
-    if med <= 0:
-        return 50.0
-    spread_pct = (med - float(price)) / med * 100.0
-    return max(0.0, min(100.0, 50.0 + spread_pct * 50.0 / float(clamp_pct)))
 
 
 @dataclass(frozen=True, slots=True)
 class ProvisionalInput:
-    """One route with a current (primary) fare, as needed by the provisional value score."""
+    """One trip with a current fare, as needed by the provisional value score."""
 
-    key: str
-    city: str
-    window: TripWindow
+    key: str  # trip key
+    trip_type: TripType  # peer group: both slots of a break type rank together
     price_usd: int
     distance_km: float
 
@@ -191,38 +173,32 @@ class ProvisionalInput:
         return self.price_usd / max(self.distance_km, 1.0)
 
 
-def provisional_value_scores(
-    items: Iterable[ProvisionalInput], clamp_pct: float = DEFAULT_CLAMP_PCT
-) -> dict[str, tuple[float, str]]:
-    """Day-1 "Warmup Preview" score per route key -> ``(provisional_value_score, provisional_color)``.
+def provisional_value_scores(items: Iterable[ProvisionalInput]) -> dict[str, tuple[float, str]]:
+    """The preview score per trip key -> ``(provisional_value_score, provisional_color)`` (§7.5).
 
-    ``0.6 * ppk_score + 0.4 * spread_score`` (§7.5). Peers for the price-per-km percentile are the
-    routes with a current fare in the same distance band **and** window; when that group has fewer
-    than 5 members the whole window is used instead.
+    The percentile of the price per km among the peers, computed exactly and rounded half-up once. Peers are the
+    trips with a current fare of the same trip type **and** distance band; when that group has fewer than 5
+    members, the trip ranks against every trip with a fare of its trip type. A trip without a peer scores 50.
     """
     rows = list(items)
-    by_window: dict[str, list[ProvisionalInput]] = defaultdict(list)
-    by_band: dict[tuple[str, int], list[ProvisionalInput]] = defaultdict(list)
-    by_city: dict[tuple[str, str], list[float]] = defaultdict(list)
+    by_type: dict[TripType, list[ProvisionalInput]] = defaultdict(list)
+    by_band: dict[tuple[TripType, int], list[ProvisionalInput]] = defaultdict(list)
     for it in rows:
-        by_window[it.window].append(it)
-        by_band[(it.window, distance_band(it.distance_km))].append(it)
-        by_city[(it.city, it.window)].append(float(it.price_usd))
+        by_type[it.trip_type].append(it)
+        by_band[(it.trip_type, distance_band(it.distance_km))].append(it)
 
-    ppk_score: dict[str, float] = {}
-    window_scores: dict[str, dict[str, float]] = {}
-    for window, group in by_window.items():
-        window_scores[window] = dict(zip((g.key for g in group), percentile_scores([g.ppk for g in group])))
-    for (window, _band), group in by_band.items():
+    type_scores: dict[str, Fraction] = {}
+    for group in by_type.values():
+        type_scores.update(zip((g.key for g in group), percentile_scores([g.ppk for g in group])))
+    exact: dict[str, Fraction] = {}
+    for group in by_band.values():
         if len(group) >= MIN_BAND_PEERS:
-            ppk_score.update(zip((g.key for g in group), percentile_scores([g.ppk for g in group])))
+            exact.update(zip((g.key for g in group), percentile_scores([g.ppk for g in group])))
         else:
-            for g in group:
-                ppk_score[g.key] = window_scores[window][g.key]
+            exact.update((g.key, type_scores[g.key]) for g in group)
 
     out: dict[str, tuple[float, str]] = {}
     for it in rows:
-        spread = spread_score(it.price_usd, by_city[(it.city, it.window)], clamp_pct)
-        score = round_half_up(PPK_WEIGHT * ppk_score[it.key] + SPREAD_WEIGHT * spread, 1)
+        score = math.floor(exact[it.key] * 10 + Fraction(1, 2)) / 10
         out[it.key] = (score, score_color(score))
     return out

@@ -1,182 +1,168 @@
-"""Rolling daily-lowest price series per (route, window) and prior-day stats (ARCHITECTURE.md §6.2, §7.1).
+"""The daily samples of every trip's current fare and their prior-day stats (ARCHITECTURE.md §6.2, §7.1).
 
-``data/history/route_baselines.json`` (one route per line)::
+``history/trip_baselines.json`` (one trip per line)::
 
-    {"mode": "live", "schema_version": 1, "updated_at": "...", "window_days": 180,
-     "routes": {"JFK-BCN": {"strict": {"series": {"2026-11-28": 512, ...},
-                                       "stats": {"median", "p25", "min", "max", "sample_days", "as_of"} | null},
-                            "flex": {...}}}}
+    {"mode": "live", "schema_version": 2, "updated_at": "...", "window_days": 180,
+     "trips": {"REK:long_weekend": {"query": "3f2a9c01b7de", "series": {"2026-12-22": 461, ...},
+                                    "stats": {"median", "p25", "min", "max", "sample_days"}}}}
 
 Rules:
-* ``series[day] = min(existing, cheapest fresh price)``: one observation per UTC day, per window.
-  Only fares fetched fresh this run are observed; carried-forward fares never add observations.
-* Stats use **prior days only** (``date < today``) and are recomputed on every run.
-* Series are trimmed to the most recent ``window_days`` days (today included).
+* ``series[day] = min(existing, price)`` for the trip's fresh current fare: one sample per trip and UTC day.
+* A series belongs to one query of the trip (``Trip.query``). With another query the trip starts a new one, so
+  prices found under different rules are never compared.
+* The engine computes its stats over prior days only (``day < today``) on every run. The stored ``stats``
+  cover the whole series and are written for people who read the file; the loader ignores them.
+* Series keep the most recent ``window_days`` days (today included). Trips without samples and trips that
+  are not in the trip universe are dropped.
 """
 
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from ..models import BundleMode, TripWindow
+from ..models import BundleMode
 from ..scoring import baseline_stats
-from ..timeutil import today_utc
-from .statefile import load_state_doc, save_state_doc
+from .statefile import StateFileError, load_state_doc, save_state_doc
+
+if TYPE_CHECKING:
+    from ..trips import Trip
 
 log = logging.getLogger(__name__)
 
-WINDOWS: tuple[TripWindow, ...] = ("strict", "flex")
-DEFAULT_WINDOW_DAYS = 180
+_DEFAULT_WINDOW_DAYS = 180
+_QUERY = re.compile(r"[0-9a-f]{12}")
 
 
-def _valid_day(value: str) -> bool:
+def _valid_day(value: Any) -> bool:
     try:
-        return len(value) == 10 and date.fromisoformat(value).isoformat() == value
-    except (TypeError, ValueError):
+        return isinstance(value, str) and len(value) == 10 and date.fromisoformat(value).isoformat() == value
+    except ValueError:
         return False
 
 
-class BaselineStore:
-    """In-memory view of ``route_baselines.json``: ``key -> window -> {day: lowest price}``."""
+def _valid_price(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
-    def __init__(self, window_days: int = DEFAULT_WINDOW_DAYS) -> None:
+
+class BaselineStore:
+    """In-memory view of ``trip_baselines.json``: per trip key its query and ``{day: lowest price}``."""
+
+    def __init__(self, window_days: int = _DEFAULT_WINDOW_DAYS) -> None:
         if window_days < 1:
             raise ValueError("window_days must be >= 1")
         self.window_days = int(window_days)
-        self._routes: dict[str, dict[str, dict[str, int]]] = {}
+        self._trips: dict[str, tuple[str, dict[str, int]]] = {}
 
-    # ---- construction ----------------------------------------------------------------------
     @classmethod
-    def from_doc(cls, doc: dict[str, Any] | None, *, window_days: int = DEFAULT_WINDOW_DAYS) -> BaselineStore:
-        """Rebuild a store from a loaded document (stored stats are ignored and recomputed)."""
+    def from_doc(cls, doc: Mapping[str, Any] | None, *, window_days: int = _DEFAULT_WINDOW_DAYS) -> BaselineStore:
+        """The store of a loaded document; the stored stats and window are ignored.
+
+        Raises StateFileError when ``trips`` is not an object; a malformed trip or sample is skipped.
+        """
         store = cls(window_days)
-        routes = (doc or {}).get("routes") or {}
-        if not isinstance(routes, dict):
-            raise ValueError("baselines 'routes' must be an object")
+        trips = (doc or {}).get("trips", {})
+        if not isinstance(trips, Mapping):
+            raise StateFileError("baselines 'trips' must be an object")
         dropped = 0
-        for key, windows in routes.items():
-            if not isinstance(windows, dict):
+        for key, block in trips.items():
+            block = block if isinstance(block, Mapping) else {}
+            query, series = block.get("query"), block.get("series")
+            if not isinstance(query, str) or not _QUERY.fullmatch(query) or not isinstance(series, Mapping):
                 dropped += 1
                 continue
-            for window in WINDOWS:
-                block = windows.get(window)
-                if not isinstance(block, dict):
-                    continue
-                for day, price in (block.get("series") or {}).items():
-                    if _valid_day(day) and isinstance(price, int | float) and not isinstance(price, bool) and price > 0:
-                        store._routes.setdefault(key, {}).setdefault(window, {})[day] = int(price)
-                    else:
-                        dropped += 1
+            samples = {day: price for day, price in series.items() if _valid_day(day) and _valid_price(price)}
+            dropped += len(series) - len(samples)
+            if samples:
+                store._trips[key] = (query, samples)
         if dropped:
             log.warning("baselines: ignored %d malformed entries", dropped)
         return store
 
-    # ---- queries ---------------------------------------------------------------------------
-    def route_keys(self) -> list[str]:
-        return sorted(self._routes)
+    def trip_keys(self) -> list[str]:
+        """The trips with at least one sample, sorted."""
+        return sorted(self._trips)
 
-    def __contains__(self, key: object) -> bool:
-        return key in self._routes
+    def series(self, trip: Trip) -> dict[str, int]:
+        """A copy of the trip's ``{day: lowest price}`` series in day order; empty without one of its query."""
+        query, samples = self._trips.get(trip.key, ("", {}))
+        return {day: samples[day] for day in sorted(samples)} if query == trip.query else {}
 
-    def series(self, key: str, window: str) -> dict[str, int]:
-        """Copy of the ``{day: lowest price}`` series, in date order (empty if unknown)."""
-        raw = self._routes.get(key, {}).get(window, {})
-        return {d: raw[d] for d in sorted(raw)}
+    def prior_values(self, trip: Trip, today: str) -> list[int]:
+        """The samples of the days before ``today`` (YYYY-MM-DD), in day order."""
+        return [price for day, price in self.series(trip).items() if day < today]
 
-    def prior_values(self, key: str, window: str, today: str) -> list[int]:
-        """Daily lowest prices strictly before ``today`` (YYYY-MM-DD)."""
-        raw = self._routes.get(key, {}).get(window, {})
-        return [v for d, v in raw.items() if d < today]
+    def stats(self, trip: Trip, today: str) -> dict[str, Any] | None:
+        """BaselineStats of the prior days, or None when there is no prior day."""
+        return baseline_stats(self.prior_values(trip, today))
 
-    def stats(self, key: str, window: str, today: str) -> dict[str, Any] | None:
-        """Prior-day BaselineStats (median, p25, min, max, sample_days) or None if no prior day."""
-        return baseline_stats(self.prior_values(key, window, today))
+    def sample_days(self, trip: Trip, today: str) -> int:
+        """The number of prior days with a sample."""
+        return len(self.prior_values(trip, today))
 
-    def sample_days(self, key: str, window: str, today: str) -> int:
-        """Number of distinct prior days observed for this route/window."""
-        return len(self.prior_values(key, window, today))
+    def observe(self, trip: Trip, day: str, price: int) -> bool:
+        """Add a fresh sample: ``series[day] = min(existing, price)``. True when the series changed.
 
-    # ---- mutation --------------------------------------------------------------------------
-    def observe(self, key: str, window: str, day: str, price: int) -> bool:
-        """Record a fresh observation: ``series[day] = min(existing, price)``. True if it changed."""
-        if window not in WINDOWS:
-            raise ValueError(f"unknown window {window!r}")
+        A series of another query is dropped first.
+        """
         if not _valid_day(day):
             raise ValueError(f"day must be YYYY-MM-DD, got {day!r}")
-        price = int(price)
-        if price <= 0:
-            raise ValueError("price must be positive")
-        series = self._routes.setdefault(key, {}).setdefault(window, {})
-        current = series.get(day)
+        if not _valid_price(price):
+            raise ValueError(f"price must be a positive whole number, got {price!r}")
+        query, samples = self._trips.get(trip.key, (trip.query, {}))
+        if query != trip.query:
+            samples = {}
+        current = samples.get(day)
         if current is not None and current <= price:
             return False
-        series[day] = price
+        samples[day] = price
+        self._trips[trip.key] = (trip.query, samples)
         return True
 
-    def set_series(self, key: str, window: str, series: dict[str, int]) -> None:
-        """Replace a whole series (used by demo seeding and tests)."""
-        if window not in WINDOWS:
-            raise ValueError(f"unknown window {window!r}")
-        clean = {d: int(v) for d, v in series.items() if _valid_day(d) and int(v) > 0}
-        if clean:
-            self._routes.setdefault(key, {})[window] = clean
-        else:
-            self._routes.get(key, {}).pop(window, None)
-            if key in self._routes and not self._routes[key]:
-                del self._routes[key]
+    def trim(self, today: str, universe: Sequence[Trip]) -> int:
+        """Keep the last ``window_days`` days (``today`` included) of the trips of the universe; drop every other
+        trip and every series of another query.
 
-    def trim(self, today: str) -> int:
-        """Keep only the last ``window_days`` days (``today`` included); drop empty series/routes.
-
-        Returns the number of removed day entries.
+        Returns the number of samples removed.
         """
         cutoff = (date.fromisoformat(today) - timedelta(days=self.window_days - 1)).isoformat()
+        queries = {trip.key: trip.query for trip in universe}
         removed = 0
-        for key in list(self._routes):
-            windows = self._routes[key]
-            for window in list(windows):
-                series = windows[window]
-                old = [d for d in series if d < cutoff]
-                for d in old:
-                    del series[d]
-                removed += len(old)
-                if not series:
-                    del windows[window]
-            if not windows:
-                del self._routes[key]
+        for key, (query, samples) in list(self._trips.items()):
+            old = list(samples) if queries.get(key) != query else [day for day in samples if day < cutoff]
+            for day in old:
+                del samples[day]
+            removed += len(old)
+            if not samples:
+                del self._trips[key]
         return removed
 
-    # ---- serialization ---------------------------------------------------------------------
-    def to_doc(self, today: str) -> dict[str, Any]:
-        """JSON payload (without the state envelope); stats are prior-day stats as of ``today``."""
-        routes: dict[str, Any] = {}
-        for key in sorted(self._routes):
-            block: dict[str, Any] = {}
-            for window in WINDOWS:
-                series = self._routes[key].get(window)
-                if not series:
-                    continue
-                stats = self.stats(key, window, today)
-                block[window] = {
-                    "series": {d: series[d] for d in sorted(series)},
-                    "stats": None if stats is None else {**stats, "as_of": today},
-                }
-            if block:
-                routes[key] = block
-        return {"routes": routes, "window_days": self.window_days}
+    def to_doc(self) -> dict[str, Any]:
+        """The payload of the file, without the state envelope; stats cover the whole series."""
+        trips = {
+            key: {
+                "query": query,
+                "series": {day: samples[day] for day in sorted(samples)},
+                "stats": baseline_stats(list(samples.values())),
+            }
+            for key, (query, samples) in sorted(self._trips.items())
+        }
+        return {"trips": trips, "window_days": self.window_days}
 
 
-def load_baselines(
-    path: Path | str, *, mode: BundleMode, window_days: int = DEFAULT_WINDOW_DAYS
-) -> BaselineStore:
-    """Load ``route_baselines.json`` (empty store if missing). Enforces the mode guard."""
+def load_baselines(path: Path | str, *, mode: BundleMode, window_days: int = _DEFAULT_WINDOW_DAYS) -> BaselineStore:
+    """The store in ``path``, empty when the file is missing. Raises StateModeError and StateFileError."""
     doc = load_state_doc(path, mode=mode)
-    return BaselineStore.from_doc(doc, window_days=window_days)
+    try:
+        return BaselineStore.from_doc(doc, window_days=window_days)
+    except StateFileError as exc:
+        raise StateFileError(f"{Path(path)}: {exc}") from exc
 
 
 def save_baselines(path: Path | str, store: BaselineStore, *, mode: BundleMode, now: datetime) -> bool:
-    """Deterministically write the store (one route per line). Returns True if the file changed."""
-    return save_state_doc(path, store.to_doc(today_utc(now)), mode=mode, now=now, expand_keys=("routes",))
+    """Write the store, one trip per line. True when the file changed; raises StateModeError."""
+    return save_state_doc(path, store.to_doc(), mode=mode, now=now, expand_keys=("trips",))

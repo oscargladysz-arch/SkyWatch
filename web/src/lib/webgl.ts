@@ -16,8 +16,3 @@ export function hasWebGL(): boolean {
   }
   return cached
 }
-
-/** Test hook. */
-export function resetWebGLProbe(): void {
-  cached = null
-}

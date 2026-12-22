@@ -5,5 +5,7 @@
 data/** linguist-generated=true
 web/public/data/** linguist-generated=true
 config/targets.json linguist-generated=true
-config/airlines.json linguist-generated=true
 config/reference/** linguist-generated=true
+
+# Saved answers of the source: their CRLF line ends are part of the format.
+tests/fixtures/kiwi/*.txt -text

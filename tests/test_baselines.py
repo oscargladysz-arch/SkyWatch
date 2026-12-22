@@ -1,253 +1,283 @@
-"""Daily-lowest baselines (ARCHITECTURE.md §6.2, §7.1, §7.3): observations, prior-only stats, warmup, trim, I/O."""
+"""The daily prices of every trip (ARCHITECTURE.md §6.2, §7.1): samples, the numbers of the earlier days, the window
+of days, and the file."""
 
 from __future__ import annotations
 
 import json
+import math
+import random
+from dataclasses import replace
 from datetime import date, timedelta
+from fractions import Fraction
+from pathlib import Path
+from typing import Any
 
 import pytest
 
-from skywatch.engine import score_routes
 from skywatch.history.baselines import BaselineStore, load_baselines, save_baselines
-from skywatch.history.snapshots import SnapshotMerge
-from skywatch.history.statefile import StateModeError, check_data_dir, save_state_doc
-from skywatch.paths import DATA_DIR, DEMO_DATA_DIR
-from tests.fixtures.engine.factory import NOW, make_fare, make_settings, small_catalog
+from skywatch.history.statefile import StateFileError, StateModeError
+from skywatch.trips import Trip, trip_universe
+from tests.fixtures.core import NOW, RUN_DAY, make_ctx, small_catalog
 
-TODAY = NOW.date().isoformat()  # 2026-11-29
+TRIPS = {trip.key: trip for trip in trip_universe(small_catalog(), make_ctx(NOW.date()))}
+REK, LIM, TYO = (TRIPS[key] for key in ("REK:long_weekend", "LIM:break_8@spring-2027", "TYO:break_11@spring-2027"))
+REK_CHANGED = replace(REK, query="0123456789ab")  # the same trip after a change of its rules
+REK_SERIES = {
+    "2026-12-08": 461,
+    "2026-12-15": 468,
+    "2026-12-22": 452,
+    "2026-12-29": 471,
+    "2027-01-06": 449,
+    "2027-01-13": 455,
+}
+LIM_SERIES = {"2027-01-06": 631, "2027-01-17": 598}
 
 
-def day(offset: int) -> str:
-    return (NOW.date() + timedelta(days=offset)).isoformat()
+def _store(*series: tuple[Trip, dict[str, int]], window_days: int = 180) -> BaselineStore:
+    store = BaselineStore(window_days)
+    for trip, days in series:
+        for day, price in days.items():
+            store.observe(trip, day, price)
+    return store
 
 
-def test_observe_keeps_the_daily_lowest():
+# ---- samples --------------------------------------------------------------------------------------
+
+
+def test_a_day_keeps_its_lowest_price() -> None:
     store = BaselineStore()
-    assert store.observe("JFK-BCN", "strict", TODAY, 500) is True
-    assert store.observe("JFK-BCN", "strict", TODAY, 480) is True
-    assert store.observe("JFK-BCN", "strict", TODAY, 520) is False
-    assert store.observe("JFK-BCN", "strict", TODAY, 480) is False
-    assert store.series("JFK-BCN", "strict") == {TODAY: 480}
+    changed = [store.observe(REK, RUN_DAY, price) for price in (500, 480, 520, 480, 479)]
+    assert changed == [True, True, False, False, True]
+    assert store.series(REK) == {RUN_DAY: 479}
 
 
-def test_strict_and_flex_series_are_separate():
-    store = BaselineStore()
-    store.observe("JFK-BCN", "strict", TODAY, 500)
-    store.observe("JFK-BCN", "flex", TODAY, 300)
-    assert store.series("JFK-BCN", "strict") == {TODAY: 500}
-    assert store.series("JFK-BCN", "flex") == {TODAY: 300}
+def test_every_trip_has_its_own_series() -> None:
+    other = TRIPS["REK:break_8@spring-2027"]
+    store = _store((REK, {RUN_DAY: 338}), (other, {RUN_DAY: 700}))
+    assert (store.series(REK), store.series(other), store.series(LIM)) == ({RUN_DAY: 338}, {RUN_DAY: 700}, {})
+    assert store.trip_keys() == ["REK:break_8@spring-2027", "REK:long_weekend"]
+
+
+@pytest.mark.parametrize("day", ["2027-13-01", "2027-02-29", "2027-1-20", "20270120", "2027-W03-3", "", None])
+def test_a_bad_day_is_refused(day: Any) -> None:
     with pytest.raises(ValueError):
-        store.observe("JFK-BCN", "weekend", TODAY, 1)
+        BaselineStore().observe(REK, day, 338)
 
 
-def test_stats_use_prior_days_only():
-    store = BaselineStore()
-    store.observe("JFK-BCN", "strict", day(-2), 500)
-    store.observe("JFK-BCN", "strict", day(-1), 520)
-    store.observe("JFK-BCN", "strict", TODAY, 100)  # today's fare never influences today's baseline
-    stats = store.stats("JFK-BCN", "strict", TODAY)
-    assert stats == {"median": 510.0, "p25": 505.0, "min": 500, "max": 520, "sample_days": 2}
-    assert store.sample_days("JFK-BCN", "strict", TODAY) == 2
-    # Tomorrow, today's observation becomes a prior day.
-    assert store.sample_days("JFK-BCN", "strict", day(1)) == 3
-    assert store.stats("JFK-BCN", "strict", day(1))["min"] == 100
+@pytest.mark.parametrize("price", [0, -5, 338.0, True, None, "338"])
+def test_a_bad_price_is_refused(price: Any) -> None:
+    with pytest.raises(ValueError):
+        BaselineStore().observe(REK, RUN_DAY, price)
 
 
-def test_no_prior_days_means_no_stats():
-    store = BaselineStore()
-    store.observe("JFK-BCN", "strict", TODAY, 500)
-    assert store.stats("JFK-BCN", "strict", TODAY) is None
-    assert store.sample_days("JFK-BCN", "strict", TODAY) == 0
-    assert store.stats("EWR-XXX", "strict", TODAY) is None
+def test_a_series_is_a_copy_in_the_order_of_the_days() -> None:
+    store = _store((REK, {"2027-01-13": 500, "2026-12-08": 510, "2027-01-06": 490}))
+    series = store.series(REK)
+    assert list(series) == ["2026-12-08", "2027-01-06", "2027-01-13"]
+    series[RUN_DAY] = 1
+    assert RUN_DAY not in store.series(REK)
 
 
-def test_trim_keeps_last_window_days():
-    store = BaselineStore(window_days=180)
-    for i in range(200):
-        store.observe("JFK-BCN", "strict", day(-i), 400 + i)
-    removed = store.trim(TODAY)
-    series = store.series("JFK-BCN", "strict")
-    assert removed == 20
-    assert len(series) == 180
-    assert min(series) == day(-179)
-    assert max(series) == TODAY
+def test_a_price_under_another_query_starts_the_series_again() -> None:
+    store = _store((REK, {**REK_SERIES, RUN_DAY: 338}), (LIM, LIM_SERIES))
+    assert store.observe(REK_CHANGED, RUN_DAY, 500) is True  # the 338 of today belongs to the old query
+    assert store.series(REK_CHANGED) == {RUN_DAY: 500}
+    assert (store.series(REK), store.series(LIM)) == ({}, LIM_SERIES)
 
 
-def test_trim_drops_empty_routes():
-    store = BaselineStore(window_days=7)
-    store.observe("JFK-OLD", "strict", day(-30), 400)
-    store.observe("JFK-NEW", "strict", day(-1), 400)
-    store.trim(TODAY)
-    assert store.route_keys() == ["JFK-NEW"]
+def test_reading_gives_nothing_for_another_query() -> None:
+    store = _store((REK, REK_SERIES))
+    assert (store.series(REK_CHANGED), store.prior_values(REK_CHANGED, RUN_DAY)) == ({}, [])
+    assert (store.stats(REK_CHANGED, RUN_DAY), store.sample_days(REK_CHANGED, RUN_DAY)) == (None, 0)
+    assert store.series(REK) == REK_SERIES
 
 
-def _merge_with(key: str, fare) -> SnapshotMerge:
-    merge = SnapshotMerge()
-    merge.current[key] = {fare.window: fare}
-    merge.fresh.add((key, fare.window))
-    return merge
+# ---- the numbers of the earlier days --------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("prior_days", "status"), [(0, "WARMING_UP"), (6, "WARMING_UP"), (7, "VERIFIED"), (30, "VERIFIED")])
-def test_warmup_gate(prior_days, status):
-    settings = make_settings()
-    catalog = small_catalog()
-    store = BaselineStore()
-    for i in range(1, prior_days + 1):
-        store.observe("JFK-BCN", "strict", day(-i), 600)
-    fare = make_fare("JFK", "BCN", 420)
-    store.observe("JFK-BCN", "strict", TODAY, fare.price_usd)
-    routes = score_routes(settings, catalog, _merge_with("JFK-BCN", fare), store, today=TODAY)
-    route = routes["JFK-BCN"]
-    assert route.status == status
-    assert route.sample_days == prior_days
-    if status == "VERIFIED":
-        assert route.drop_pct == 30.0 and route.tier == "STEAL" and route.deal_score == 87.5
-        assert route.color == "#1EE37A"
-    else:
-        assert route.drop_pct is route.deal_score is route.tier is route.color is None
-        assert route.provisional_value_score is not None  # Warmup Preview still scores it
+@pytest.mark.parametrize(
+    ("prices", "median", "p25", "low", "high"),
+    [
+        ([500], 500.0, 500.0, 500, 500),
+        ([631, 598], 614.5, 606.3, 598, 631),  # p25 606.25
+        ([430, 400, 420, 410], 415.0, 407.5, 400, 430),
+        ([461, 468, 452, 471, 449, 455], 458.0, 452.8, 449, 471),  # p25 452.75
+        ([305, 300, 340, 302, 301, 309, 303], 303.0, 301.5, 300, 340),
+        ([900, 300, 300, 300], 300.0, 300.0, 300, 900),
+    ],
+)
+def test_median_p25_min_max_and_days(prices: list[int], median: float, p25: float, low: int, high: int) -> None:
+    store = _store((REK, {f"2027-01-{day:02}": price for day, price in enumerate(prices, start=1)}))
+    numbers = {"median": median, "p25": p25, "min": low, "max": high, "sample_days": len(prices)}
+    assert store.stats(REK, RUN_DAY) == numbers
 
 
-def test_warmup_counts_distinct_days_not_runs():
-    store = BaselineStore()
-    for _ in range(4):  # four runs on the same day = one observation day
-        store.observe("JFK-BCN", "strict", day(-1), 500)
-    assert store.sample_days("JFK-BCN", "strict", TODAY) == 1
+def test_only_the_days_before_today_count() -> None:
+    store = _store((REK, {**REK_SERIES, RUN_DAY: 338, "2027-01-21": 900}))
+    assert store.prior_values(REK, RUN_DAY) == [461, 468, 452, 471, 449, 455]
+    assert store.stats(REK, RUN_DAY) == {"median": 458.0, "p25": 452.8, "min": 449, "max": 471, "sample_days": 6}
+    assert store.sample_days(REK, RUN_DAY) == 6
+    # a day later the price of today is one of the earlier ones
+    assert store.stats(REK, "2027-01-21") == {"median": 455.0, "p25": 450.5, "min": 338, "max": 471, "sample_days": 7}
 
 
-def test_flex_primary_fare_uses_the_flex_history():
-    settings = make_settings()
-    store = BaselineStore()
-    for i in range(1, 8):
-        store.observe("JFK-BCN", "flex", day(-i), 800)
-    fare = make_fare("JFK", "BCN", 600, nights=7)
-    routes = score_routes(settings, small_catalog(), _merge_with("JFK-BCN", fare), store, today=TODAY)
-    assert routes["JFK-BCN"].status == "VERIFIED"
-    assert routes["JFK-BCN"].baseline["median"] == 800.0
-    assert routes["JFK-BCN"].drop_pct == 25.0
+def test_without_an_earlier_day_there_are_no_numbers() -> None:
+    store = _store((REK, {RUN_DAY: 338}))
+    assert (store.stats(REK, RUN_DAY), store.sample_days(REK, RUN_DAY)) == (None, 0)
+    assert store.stats(TYO, RUN_DAY) is None
 
 
-# --------------------------------------------------------------------------- persistence
+# ---- the window of days ---------------------------------------------------------------------------
 
 
-def test_save_and_load_round_trip(tmp_path):
-    path = tmp_path / "history" / "route_baselines.json"
-    store = BaselineStore()
-    store.observe("JFK-BCN", "strict", day(-1), 500)
-    store.observe("JFK-BCN", "strict", TODAY, 450)
-    store.observe("EWR-TYO", "flex", day(-3), 900)
-    assert save_baselines(path, store, mode="live", now=NOW) is True
-
-    doc = json.loads(path.read_text())
-    assert doc["mode"] == "live" and doc["schema_version"] == 1 and doc["window_days"] == 180
-    assert doc["updated_at"] == "2026-11-29T12:00:00Z"
-    block = doc["routes"]["JFK-BCN"]["strict"]
-    assert block["series"] == {day(-1): 500, TODAY: 450}
-    assert block["stats"] == {"median": 500.0, "p25": 500.0, "min": 500, "max": 500, "sample_days": 1, "as_of": TODAY}
-    assert "flex" not in doc["routes"]["JFK-BCN"]
-
-    loaded = load_baselines(path, mode="live")
-    assert loaded.series("JFK-BCN", "strict") == store.series("JFK-BCN", "strict")
-    assert loaded.series("EWR-TYO", "flex") == {day(-3): 900}
+@pytest.mark.parametrize(
+    ("window_days", "dropped", "kept"),
+    [(180, "2026-07-24", "2026-07-25"), (7, "2027-01-13", "2027-01-14"), (2, "2027-01-18", "2027-01-19")],
+)
+def test_the_window_ends_today_and_counts_today(window_days: int, dropped: str, kept: str) -> None:
+    store = _store((REK, {dropped: 400, kept: 450, RUN_DAY: 338}), window_days=window_days)
+    assert store.trim(RUN_DAY, [REK]) == 1
+    assert store.series(REK) == {kept: 450, RUN_DAY: 338}
 
 
-def test_file_is_deterministic_with_one_route_per_line(tmp_path):
-    path = tmp_path / "route_baselines.json"
-    store = BaselineStore()
-    for key in ("PHL-MAD", "JFK-BCN", "EWR-TYO"):
-        store.observe(key, "strict", day(-1), 500)
-    save_baselines(path, store, mode="live", now=NOW)
-    lines = path.read_text().splitlines()
-    route_lines = [ln for ln in lines if ln.startswith('"') and "-" in ln.split(":")[0] and "series" in ln]
-    assert [ln.split(":")[0] for ln in route_lines] == ['"EWR-TYO"', '"JFK-BCN"', '"PHL-MAD"']
-    assert path.read_text().endswith("\n")
+def test_trim_drops_gone_trips_other_queries_and_empty_series() -> None:
+    gone = TRIPS["FUN:break_11@spring-2027"]
+    store = _store((REK, REK_SERIES), (LIM, LIM_SERIES), (gone, {RUN_DAY: 900}), (TYO, {"2026-01-01": 1200}))
+    universe = [TYO, REK_CHANGED, LIM, TRIPS["NCE:break_8@spring-2027"]]
+    assert store.trim(RUN_DAY, universe) == 8  # six of REK, one of the gone trip, one past the window
+    assert (store.trip_keys(), store.series(LIM)) == (["LIM:break_8@spring-2027"], LIM_SERIES)
+    assert store.trim(RUN_DAY, universe) == 0
 
 
-def test_write_only_if_changed_keeps_updated_at(tmp_path):
-    path = tmp_path / "route_baselines.json"
-    store = BaselineStore()
-    store.observe("JFK-BCN", "strict", day(-1), 500)
-    assert save_baselines(path, store, mode="live", now=NOW) is True
-    before = path.read_text()
-    # A later run on the same day with nothing new: no write, updated_at untouched.
-    assert save_baselines(path, store, mode="live", now=NOW + timedelta(hours=6)) is False
-    assert path.read_text() == before
-    store.observe("JFK-BCN", "strict", TODAY, 480)
-    assert save_baselines(path, store, mode="live", now=NOW + timedelta(hours=6)) is True
-    assert json.loads(path.read_text())["updated_at"] == "2026-11-29T18:00:00Z"
+@pytest.mark.parametrize("window_days", [0, -1])
+def test_a_window_holds_at_least_one_day(window_days: int) -> None:
+    with pytest.raises(ValueError):
+        BaselineStore(window_days)
 
 
-def test_load_ignores_malformed_entries(tmp_path):
-    path = tmp_path / "route_baselines.json"
-    doc = {
-        "schema_version": 1,
-        "mode": "live",
-        "updated_at": "2026-11-29T00:00:00Z",
-        "window_days": 180,
-        "routes": {"JFK-BCN": {"strict": {"series": {day(-1): 500, "yesterday": 1, day(-2): -5, day(-3): "x"}}}},
-    }
-    path.write_text(json.dumps(doc))
-    store = load_baselines(path, mode="live")
-    assert store.series("JFK-BCN", "strict") == {day(-1): 500}
+# ---- the file -------------------------------------------------------------------------------------
 
 
-def test_missing_file_gives_an_empty_store(tmp_path):
-    assert load_baselines(tmp_path / "nope.json", mode="live").route_keys() == []
+def test_the_file_has_one_line_per_trip(tmp_path: Path) -> None:
+    path = tmp_path / "history" / "trip_baselines.json"
+    rek, lim = replace(REK, query="3f2a9c01b7de"), replace(LIM, query="00c1d2e3f4a5")
+    assert save_baselines(path, _store((rek, {**REK_SERIES, RUN_DAY: 338}), (lim, LIM_SERIES)), mode="live", now=NOW)
+    assert path.read_text(encoding="utf-8").splitlines() == [
+        "{",
+        '"mode":"live",',
+        '"schema_version":2,',
+        '"trips":{',
+        '"LIM:break_8@spring-2027":{"query":"00c1d2e3f4a5","series":{"2027-01-06":631,"2027-01-17":598},'
+        '"stats":{"max":631,"median":614.5,"min":598,"p25":606.3,"sample_days":2}},',
+        '"REK:long_weekend":{"query":"3f2a9c01b7de","series":{"2026-12-08":461,"2026-12-15":468,"2026-12-22":452,'
+        '"2026-12-29":471,"2027-01-06":449,"2027-01-13":455,"2027-01-20":338},'
+        '"stats":{"max":471,"median":455.0,"min":338,"p25":450.5,"sample_days":7}}',
+        "},",
+        '"updated_at":"2027-01-20T16:17:12Z",',
+        '"window_days":180',
+        "}",
+    ]
 
 
-# --------------------------------------------------------------------------- mode guards
+def test_only_the_samples_and_their_query_are_read(tmp_path: Path) -> None:
+    path = tmp_path / "trip_baselines.json"
+    save_baselines(path, _store((REK, REK_SERIES), window_days=30), mode="live", now=NOW)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["trips"][REK.key]["stats"] = {"median": 1.0}
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    store = load_baselines(path, mode="live", window_days=90)
+    assert (store.window_days, store.series(REK), store.series(REK_CHANGED)) == (90, REK_SERIES, {})
+    assert store.sample_days(REK, RUN_DAY) == 6
 
 
-@pytest.mark.parametrize("file_mode", ["mock", "demo", None])
-def test_live_run_refuses_non_live_state(tmp_path, file_mode):
-    path = tmp_path / "route_baselines.json"
-    doc = {"schema_version": 1, "updated_at": "2026-11-29T00:00:00Z", "routes": {}, "window_days": 180}
-    if file_mode:
-        doc["mode"] = file_mode
-    path.write_text(json.dumps(doc))
-    with pytest.raises(StateModeError):
+def test_malformed_trips_and_samples_are_skipped() -> None:
+    samples = {"2027-01-13": 455, "yesterday": 1, "2027-01-12": -5, "2027-01-11": "x", "2027-01-10": 4.5, "2027-1-9": 4}
+    store = BaselineStore.from_doc(
+        {
+            "trips": {
+                REK.key: {"query": REK.query, "series": samples},
+                LIM.key: {"series": LIM_SERIES},  # whose prices these are is not known
+                TYO.key: {"query": TYO.query, "stats": {}},
+                "NCE:break_8@spring-2027": [1, 2],
+            }
+        }
+    )
+    assert store.trip_keys() == ["REK:long_weekend"]
+    assert store.series(REK) == {"2027-01-13": 455}
+
+
+@pytest.mark.parametrize("trips", [None, [], [1], 0, 7, "", "x", False])
+def test_trips_that_are_no_object_are_refused(tmp_path: Path, trips: Any) -> None:
+    path = tmp_path / "trip_baselines.json"
+    path.write_text(json.dumps({"schema_version": 2, "mode": "live", "trips": trips}), encoding="utf-8")
+    with pytest.raises(StateFileError, match="trip_baselines.json"):
         load_baselines(path, mode="live")
 
 
-def test_demo_run_loads_its_own_state(tmp_path):
-    path = tmp_path / "route_baselines.json"
-    store = BaselineStore()
-    store.observe("JFK-BCN", "strict", day(-1), 500)
-    save_baselines(path, store, mode="demo", now=NOW)
-    assert load_baselines(path, mode="demo").series("JFK-BCN", "strict") == {day(-1): 500}
-    with pytest.raises(StateModeError):
-        load_baselines(path, mode="live")
+def test_a_missing_file_is_an_empty_store(tmp_path: Path) -> None:
+    assert load_baselines(tmp_path / "trip_baselines.json", mode="live").trip_keys() == []
+    assert list(tmp_path.iterdir()) == []
 
 
-def test_non_live_modes_refuse_the_live_data_dir(tmp_path):
-    check_data_dir(DATA_DIR, "live")
-    check_data_dir(tmp_path, "mock")
-    check_data_dir(DEMO_DATA_DIR / "seed", "demo")
-    for mode in ("mock", "demo"):
-        with pytest.raises(StateModeError):
-            check_data_dir(DATA_DIR, mode)
+@pytest.mark.parametrize(("written", "read"), [("demo", "live"), ("mock", "live"), ("live", "demo")])
+def test_prices_of_another_mode_are_refused(tmp_path: Path, written: Any, read: Any) -> None:
+    path = tmp_path / "trip_baselines.json"
+    save_baselines(path, _store((LIM, LIM_SERIES)), mode=written, now=NOW)
+    with pytest.raises(StateModeError, match="trip_baselines.json"):
+        load_baselines(path, mode=read)
+    assert load_baselines(path, mode=written).series(LIM) == LIM_SERIES
 
 
-def test_non_live_write_into_live_dir_is_refused():
-    target = DATA_DIR / "history" / "route_baselines.json"
-    existed = target.exists()
-    try:
-        with pytest.raises(StateModeError):
-            save_baselines(target, BaselineStore(), mode="mock", now=NOW)
-        with pytest.raises(StateModeError):
-            save_state_doc(DATA_DIR / "alerts_sent.json", {"entries": []}, mode="demo", now=NOW)
-        assert target.exists() == existed
-    finally:  # never leave test debris in the live dir
-        if not existed and target.exists():
-            target.unlink()
+# ---- many runs ------------------------------------------------------------------------------------
 
 
-def test_dates_are_iso_and_sorted_in_series():
-    store = BaselineStore()
-    for d in (day(-1), day(-3), day(-2)):
-        store.observe("JFK-BCN", "strict", d, 500)
-    assert list(store.series("JFK-BCN", "strict")) == sorted([day(-1), day(-2), day(-3)])
-    with pytest.raises(ValueError):
-        store.observe("JFK-BCN", "strict", "2026-13-01", 500)
-    assert date.fromisoformat(TODAY) == NOW.date()
+def _numbers(prices: list[int]) -> dict[str, Any] | None:
+    """The quartiles lie on straight lines between the sorted prices; computed in fractions, rounded half up."""
+    if not prices:
+        return None
+    ordered = sorted(prices)
+
+    def at(quarters: int) -> float:
+        place = Fraction(quarters * (len(ordered) - 1), 4)
+        below, above = ordered[math.floor(place)], ordered[math.ceil(place)]
+        return math.floor((below + (place - math.floor(place)) * (above - below)) * 10 + Fraction(1, 2)) / 10
+
+    return {"median": at(2), "p25": at(1), "min": ordered[0], "max": ordered[-1], "sample_days": len(ordered)}
+
+
+def test_random_runs_match_a_plain_dictionary(tmp_path: Path) -> None:
+    rng, path, day, trips = random.Random(20270120), tmp_path / "trip_baselines.json", NOW.date(), dict(TRIPS)
+    model: dict[str, dict[str, Any]] = {}  # what `trips` of the file must hold, without the stats
+    for _ in range(80):
+        day += timedelta(days=rng.choice([0, 1, 1, 2]))
+        today, first = day.isoformat(), (day - timedelta(days=19)).isoformat()
+        for key in rng.sample(sorted(trips), rng.choice([0, 0, 0, 1])):  # a rule of this trip changes
+            trips[key] = replace(trips[key], query=f"{rng.getrandbits(48):012x}")
+        universe = rng.sample(list(trips.values()), rng.choice([16, 17]))  # at times one is gone
+
+        store = load_baselines(path, mode="live", window_days=20)
+        for trip in rng.sample(universe, 8):
+            price, known = rng.randrange(300, 330), model.get(trip.key)
+            store.observe(trip, today, price)
+            series = dict(known["series"]) if known is not None and known["query"] == trip.query else {}
+            model[trip.key] = {"query": trip.query, "series": {**series, today: min(price, series.get(today, price))}}
+        store.trim(today, universe)
+        queries = {trip.key: trip.query for trip in universe}
+        model = {
+            key: {"query": known["query"], "series": {d: price for d, price in known["series"].items() if d >= first}}
+            for key, known in model.items()
+            if queries.get(key) == known["query"] and max(known["series"]) >= first
+        }
+
+        save_baselines(path, store, mode="live", now=NOW)
+        text = path.read_text(encoding="utf-8")
+        assert json.loads(text)["trips"] == {
+            key: {**known, "stats": _numbers(list(known["series"].values()))} for key, known in model.items()
+        }
+        loaded = load_baselines(path, mode="live", window_days=20)
+        for trip in universe:
+            series = model[trip.key]["series"] if trip.key in model else {}
+            assert loaded.series(trip) == series
+            assert loaded.stats(trip, today) == _numbers([price for d, price in series.items() if d < today])
+        assert save_baselines(path, loaded, mode="live", now=NOW + timedelta(hours=1)) is False
+        assert path.read_text(encoding="utf-8") == text

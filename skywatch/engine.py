@@ -1,31 +1,45 @@
-"""Scoring engine for one run (ARCHITECTURE.md §2, §7, §8, §13).
+"""The engine of one run (ARCHITECTURE.md §7, §8).
 
-``process_run`` merges fresh fares into the current-fare snapshots, records the daily-lowest
-observations, scores **every** catalog route (VERIFIED / WARMING_UP / NO_DATA) against its own
-prior-day history, selects alert candidates, dispatches new (non-duplicate) deals through a
-``Notifier`` and persists git-safe JSON state. Every route is treated identically: there are no
-regional weights or per-country special cases anywhere in the engine.
+``process_run`` derives every trip of the universe from the stored offers, adds the sample of every fresh current
+fare to its history, scores each trip against its own prior days, selects the alert candidates, dispatches the
+new deals through a ``Notifier`` and saves the baselines and the alert ledger. Nothing about a trip is carried
+from run to run except the offers, the baseline series and the ledger. Every trip is treated identically: there
+are no regional weights or per-country cases anywhere in the engine.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, get_args
 
 from .alerts.ledger import entries_for_deals, load_ledger, save_ledger
 from .alerts.select import filter_new_deals, select_candidates
-from .catalog import Catalog
+from .catalog import Catalog, Nation
 from .colors import score_color
 from .config import Secrets, Settings
-from .geo import haversine_km
 from .history.baselines import BaselineStore, load_baselines, save_baselines
-from .history.snapshots import SnapshotMerge, best_fresh_fares, load_snapshots, merge_snapshots, save_snapshots
+from .history.offers import OfferStore, TripRecord, current_offers, is_usable, load_offers
 from .history.statefile import check_data_dir
-from .models import BundleMode, DealTier, Fare, IngestResult, NationCoverage, RouteStatus, TripWindow, route_key
+from .links import google_flights_link
+from .models import (
+    FARE_SOURCE_BY_MODE,
+    TRIP_TYPES,
+    BundleMode,
+    ChannelStatus,
+    DealTier,
+    Fare,
+    IngestResult,
+    NationCoverage,
+    NoDataReason,
+    Offer,
+    TripStatus,
+    TripType,
+)
 from .paths import state_paths
 from .scoring import (
     ProvisionalInput,
@@ -36,45 +50,62 @@ from .scoring import (
     round_half_up,
 )
 from .timeutil import ensure_utc, today_utc
+from .trips import Trip, TripContext, slot_label, trip_universe
+from .words import plural
 
-if TYPE_CHECKING:  # Agent 1's module; never imported at runtime here.
+if TYPE_CHECKING:
     from .telemetry import TelemetryRecorder
 
 log = logging.getLogger(__name__)
 
 #: Alert channels reported in ``EngineResult.alert_channels``.
 CHANNELS: tuple[str, ...] = ("telegram", "email")
-#: Valid channel statuses (§8).
-CHANNEL_STATUSES: frozenset[str] = frozenset({"sent", "skipped", "not_configured", "error", "disabled"})
-#: City / globe-point status precedence: VERIFIED > WARMING_UP > NO_DATA.
+#: City status precedence: VERIFIED > WARMING_UP > NO_DATA.
 STATUS_RANK: dict[str, int] = {"VERIFIED": 2, "WARMING_UP": 1, "NO_DATA": 0}
+
+_KNOWN_STATUSES: frozenset[str] = frozenset(get_args(ChannelStatus))
+
+
+@dataclass(frozen=True, slots=True)
+class DerivedTrip:
+    """The current fare of one trip and what comes with it (§7.2), and its no-data reason (§7.3)."""
+
+    fare: Fare | None
+    fresh: bool  # this run confirmed the fare
+    alternatives: tuple[Offer, ...]  # the other offers of the same answer, each with another departure day
+    checked_at: str | None  # the last answer
+    no_data_reason: NoDataReason | None  # None when there is a fare
 
 
 @dataclass
-class ScoredRoute:
-    """One catalog route after scoring (§13). Scores are non-null only when ``status == "VERIFIED"``."""
+class ScoredTrip:
+    """One trip after scoring. Scores are set only when ``status == "VERIFIED"``."""
 
     key: str
-    origin: str
     city: str
     iso2: str
-    status: RouteStatus
-    fare: Fare | None  # primary current fare: strict, else flex
-    fresh: bool  # the primary fare was fetched in this run (not carried forward)
-    baseline: dict[str, Any] | None  # prior-day BaselineStats of `window`
-    sample_days: int  # prior distinct days in the `window` series
+    slot: str
+    trip: TripType
+    break_id: str | None
+    label: str  # slot_label
+    status: TripStatus
+    no_data_reason: NoDataReason | None
+    fare: Fare | None
+    fresh: bool
+    alternatives: list[Offer]
+    checked_at: str | None
+    baseline: dict[str, Any] | None  # prior-day BaselineStats
+    sample_days: int
     drop_pct: float | None
     deal_score: float | None
     tier: DealTier | None
     color: str | None
     provisional_value_score: float | None
     provisional_color: str | None
-    series: dict[str, int]  # daily-lowest series of `window` (today included when observed)
-
-    @property
-    def window(self) -> TripWindow:
-        """Window of the primary fare; ``"strict"`` when the route has no fare."""
-        return self.fare.window if self.fare is not None else "strict"
+    series: dict[str, int]  # the trip's series after this run's sample
+    distance_km: float
+    max_travel_minutes: int | None
+    self_transfer: bool
 
     @property
     def has_fare(self) -> bool:
@@ -82,217 +113,247 @@ class ScoredRoute:
 
     @property
     def price_usd(self) -> int | None:
-        return self.fare.price_usd if self.fare is not None else None
+        return None if self.fare is None else self.fare.price_usd
 
 
 @dataclass
 class EngineResult:
-    """Everything the exporter, telemetry and CLI need from one engine run (§13)."""
+    """Everything the exporter, the telemetry and the CLI need from one engine run."""
 
-    routes: dict[str, ScoredRoute]  # EVERY catalog route incl. NO_DATA, catalog order
-    deals: list[ScoredRoute]  # alert candidates this run (pre-dedup), drop desc
-    alerts_sent: int  # deals delivered through >= 1 channel this run
-    alert_channels: dict[str, str]  # telegram/email -> sent|skipped|not_configured|error|disabled
-    coverage: dict[str, int]  # Coverage (§9.3)
+    trips: dict[str, ScoredTrip]  # every trip of the universe, catalog order (§7.6)
+    deals: list[ScoredTrip]  # alert candidates, sorted (§8)
+    new_deals: list[ScoredTrip]  # candidates that passed the cooldown ledger
+    alerts_sent: int
+    alert_channels: dict[str, ChannelStatus]  # telegram, email
+    coverage: dict[str, int]  # Coverage (§7.6)
     baseline_maturity_pct: float
-    routes_updated: int  # routes with at least one fresh fare this run
-    airport_routes: dict[str, dict[str, int]]  # origin -> {routes_tracked, routes_with_fares, routes_verified}
-    run_day: str | None = None  # observation day (UTC) used for scoring; the exporter's sparkline end
+    run_day: str  # YYYY-MM-DD; the sparkline end of the exporter
+    ctx: TripContext  # the exporter's calendar block uses it
 
 
 class Notifier(Protocol):
     """Alert delivery. Must never raise; returns ``{channel: status}``."""
 
-    def dispatch(self, deals: list[ScoredRoute], context: dict[str, Any]) -> dict[str, str]: ...
+    def dispatch(self, deals: list[ScoredTrip], context: dict[str, Any]) -> dict[str, ChannelStatus]: ...
 
 
-# --------------------------------------------------------------------------- helpers
-def enabled_windows(settings: Settings) -> tuple[TripWindow, ...]:
-    return ("strict", "flex") if settings.search.flex.enabled else ("strict",)
+# ---- §7.2 and §7.3: one trip -------------------------------------------------------------------------
 
 
-def catalog_route_keys(settings: Settings, catalog: Catalog) -> list[str]:
-    """Every monitored route key: city-major (catalog order), origins in ``settings.origins`` order."""
-    return [route_key(o, c.code) for c in catalog.cities() for o in settings.origins]
+def _no_data_reason(record: TripRecord | None, usable: bool) -> NoDataReason:
+    """The first row of the table of §7.3 that applies to a trip without a fare."""
+    if record is None:
+        return "not_checked"
+    if usable and not record.offers:
+        return "no_itinerary"
+    return "lookup_failed" if record.failed else "stale"
 
 
-def _route_distances(settings: Settings, catalog: Catalog) -> dict[str, float]:
-    out: dict[str, float] = {}
-    for city in catalog.cities():
-        for code in settings.origins:
-            o = catalog.origin(code)
-            out[route_key(code, city.code)] = haversine_km(o.lat, o.lon, city.lat, city.lon)
-    return out
-
-
-def score_routes(
+def derive_trip(
+    trip: Trip,
+    store: OfferStore,
     settings: Settings,
-    catalog: Catalog,
-    merge: SnapshotMerge,
-    baselines: BaselineStore,
+    ctx: TripContext,
     *,
-    today: str,
-) -> dict[str, ScoredRoute]:
-    """Score every catalog route identically against its own prior-day history (§7.3-7.5)."""
-    min_days = max(1, int(settings.history.min_baseline_days))
-    clamp = settings.scoring.clamp_pct
-    distances = _route_distances(settings, catalog)
-    routes: dict[str, ScoredRoute] = {}
-    provisional_inputs: list[ProvisionalInput] = []
-    for city in catalog.cities():
-        for origin in settings.origins:
-            key = route_key(origin, city.code)
-            fare = merge.primary(key)
-            window: TripWindow = fare.window if fare is not None else "strict"
-            stats = baselines.stats(key, window, today)
-            sample_days = stats["sample_days"] if stats else 0
-            route = ScoredRoute(
-                key=key,
-                origin=origin,
-                city=city.code,
-                iso2=city.iso2,
-                status="NO_DATA",
-                fare=fare,
-                fresh=fare is not None and merge.is_fresh(key, window),
-                baseline=stats,
-                sample_days=sample_days,
-                drop_pct=None,
-                deal_score=None,
-                tier=None,
-                color=None,
-                provisional_value_score=None,
-                provisional_color=None,
-                series=baselines.series(key, window),
-            )
-            if fare is not None:
-                if stats is not None and sample_days >= min_days:
-                    route.status = "VERIFIED"
-                    route.drop_pct = compute_drop_pct(stats["median"], fare.price_usd)
-                    route.deal_score = deal_score(route.drop_pct, clamp)
-                    route.tier = classify_tier(route.drop_pct)
-                    route.color = score_color(route.deal_score)
-                else:
-                    route.status = "WARMING_UP"
-                provisional_inputs.append(
-                    ProvisionalInput(key, city.code, fare.window, fare.price_usd, distances[key])
-                )
-            routes[key] = route
-    for key, (score, color) in provisional_value_scores(provisional_inputs, clamp).items():
-        routes[key].provisional_value_score = score
-        routes[key].provisional_color = color
-    return routes
+    now: datetime,
+    checked: Collection[str],
+    mode: BundleMode,
+) -> DerivedTrip:
+    """The current fare of one trip with its alternatives, or its no-data reason (§7.2, §7.3).
 
-
-# --------------------------------------------------------------------------- §7.6 aggregations
-def pick_city_best(routes: Sequence[ScoredRoute]) -> ScoredRoute | None:
-    """§7.6: the VERIFIED route with the max deal_score, else the cheapest route with a fare.
-
-    ``routes`` must be in canonical origin order; ties keep that order.
+    ``checked`` holds the keys of the trips that got their answer in this run.
     """
-    return pick_best_deal(routes) or pick_cheapest(routes)
+    ttl_hours = settings.state.fare_ttl_hours
+    record = store.record(trip)
+    checked_at = None if record is None else record.checked_at
+    offers = current_offers(record, ctx=ctx, now=now, ttl_hours=ttl_hours)
+    if not offers or checked_at is None:
+        reason = _no_data_reason(record, is_usable(record, now=now, ttl_hours=ttl_hours))
+        return DerivedTrip(fare=None, fresh=False, alternatives=(), checked_at=checked_at, no_data_reason=reason)
+    best = offers[0]
+    fare = Fare(
+        city=trip.city,
+        trip=trip.trip_type,
+        slot=trip.slot.id,
+        break_id=trip.slot.break_id,
+        offer=best,
+        source=FARE_SOURCE_BY_MODE[mode],
+        observed_at=checked_at,
+        google_flights_link=google_flights_link(
+            settings.origins,
+            trip.airports,
+            best.depart_date,
+            best.inbound.departs[:10],  # Google Flights asks for the day the flight home takes off
+            market=settings.search.market,
+            currency=settings.search.currency,
+        ),
+    )
+    return DerivedTrip(
+        fare=fare,
+        fresh=trip.key in checked,
+        alternatives=offers[1:],
+        checked_at=checked_at,
+        no_data_reason=None,
+    )
 
 
-def pick_cheapest(routes: Iterable[ScoredRoute]) -> ScoredRoute | None:
-    """Route with the lowest primary-fare price; ties keep the first (canonical) one."""
-    best: ScoredRoute | None = None
-    for r in routes:
-        if r.fare is not None and (best is None or r.fare.price_usd < best.fare.price_usd):  # type: ignore[union-attr]
-            best = r
+def _score(
+    trip: Trip, derived: DerivedTrip, baselines: BaselineStore, settings: Settings, ctx: TripContext, run_day: str
+) -> ScoredTrip:
+    """Status, baseline and scores of one trip (§7.3, §7.4); the provisional score comes later (§7.5)."""
+    stats = baselines.stats(trip, run_day)
+    sample_days = 0 if stats is None else int(stats["sample_days"])
+    fare = derived.fare
+    status: TripStatus = "NO_DATA"
+    if fare is not None:
+        verified = stats is not None and sample_days >= settings.history.min_baseline_days
+        status = "VERIFIED" if verified else "WARMING_UP"
+    scored = ScoredTrip(
+        key=trip.key,
+        city=trip.city,
+        iso2=trip.iso2,
+        slot=trip.slot.id,
+        trip=trip.trip_type,
+        break_id=trip.slot.break_id,
+        label=slot_label(trip.slot, ctx),
+        status=status,
+        no_data_reason=derived.no_data_reason,
+        fare=fare,
+        fresh=derived.fresh,
+        alternatives=list(derived.alternatives),
+        checked_at=derived.checked_at,
+        baseline=stats,
+        sample_days=sample_days,
+        drop_pct=None,
+        deal_score=None,
+        tier=None,
+        color=None,
+        provisional_value_score=None,
+        provisional_color=None,
+        series=baselines.series(trip),
+        distance_km=trip.distance_km,
+        max_travel_minutes=trip.max_travel_minutes,
+        self_transfer=trip.self_transfer,
+    )
+    if status == "VERIFIED" and fare is not None and stats is not None:
+        scored.drop_pct = compute_drop_pct(stats["median"], fare.price_usd)
+        scored.deal_score = deal_score(scored.drop_pct, settings.scoring.clamp_pct)
+        scored.tier = classify_tier(scored.drop_pct)
+        scored.color = score_color(scored.deal_score)
+    return scored
+
+
+# ---- §7.6 aggregations ----------------------------------------------------------------------------------
+
+
+def pick_city_best(trips: Sequence[ScoredTrip]) -> ScoredTrip | None:
+    """The VERIFIED trip with the max deal_score, else the cheapest trip with a fare; ties keep the first."""
+    return pick_best_deal(trips) or pick_cheapest(trips)
+
+
+def pick_cheapest(trips: Iterable[ScoredTrip]) -> ScoredTrip | None:
+    """The trip with the lowest price among the trips with a fare; ties keep the first."""
+    best: ScoredTrip | None = None
+    best_price = 0
+    for trip in trips:
+        price = trip.price_usd
+        if price is not None and (best is None or price < best_price):
+            best, best_price = trip, price
     return best
 
 
-def pick_best_deal(routes: Iterable[ScoredRoute]) -> ScoredRoute | None:
-    """VERIFIED route with the highest deal_score; ties keep the first (canonical) one."""
-    best: ScoredRoute | None = None
-    for r in routes:
-        if r.status == "VERIFIED" and r.deal_score is not None:
-            if best is None or r.deal_score > (best.deal_score or 0.0):
-                best = r
+def pick_best_deal(trips: Iterable[ScoredTrip]) -> ScoredTrip | None:
+    """The VERIFIED trip with the max deal_score; ties keep the first."""
+    best: ScoredTrip | None = None
+    best_score = 0.0
+    for trip in trips:
+        score = trip.deal_score
+        if trip.status == "VERIFIED" and score is not None and (best is None or score > best_score):
+            best, best_score = trip, score
     return best
 
 
-def best_status(routes: Iterable[ScoredRoute]) -> RouteStatus:
-    """Best status among routes: VERIFIED > WARMING_UP > NO_DATA."""
-    status: RouteStatus = "NO_DATA"
-    for r in routes:
-        if STATUS_RANK[r.status] > STATUS_RANK[status]:
-            status = r.status
+def pick_by_trip(trips: Iterable[ScoredTrip]) -> dict[TripType, ScoredTrip | None]:
+    """For every trip type, in TRIP_TYPES order, the cheapest trip of that type, or None."""
+    items = list(trips)
+    return {trip_type: pick_cheapest(t for t in items if t.trip == trip_type) for trip_type in TRIP_TYPES}
+
+
+def best_status(trips: Iterable[ScoredTrip]) -> TripStatus:
+    """The best status among the trips: VERIFIED > WARMING_UP > NO_DATA; NO_DATA for no trips."""
+    status: TripStatus = "NO_DATA"
+    for trip in trips:
+        if STATUS_RANK[trip.status] > STATUS_RANK[status]:
+            status = trip.status
     return status
 
 
-def nation_coverage(routes: Iterable[ScoredRoute]) -> NationCoverage:
-    """LIVE if any route is VERIFIED, WARMING_UP if any has a fare, else NO_DATA."""
-    status = best_status(routes)
-    return "LIVE" if status == "VERIFIED" else ("WARMING_UP" if status == "WARMING_UP" else "NO_DATA")
+def nation_coverage(trips: Iterable[ScoredTrip]) -> NationCoverage:
+    """LIVE with a VERIFIED trip, WARMING_UP with a trip that has a fare, else NO_DATA (also for no trips)."""
+    status = best_status(trips)
+    if status == "VERIFIED":
+        return "LIVE"
+    return "WARMING_UP" if status == "WARMING_UP" else "NO_DATA"
 
 
-def is_gateway_nation(nation: Any) -> bool:
-    """Airport-less microstate served through a gateway city (MC AD LI SM)."""
-    return bool(nation.is_gateway or any(c.is_gateway for c in nation.cities))
+def is_gateway_nation(nation: Nation) -> bool:
+    """A nation without an airport of its own, watched through a gateway city."""
+    return nation.is_gateway or any(city.is_gateway for city in nation.cities)
 
 
-def compute_coverage(settings: Settings, catalog: Catalog, routes: dict[str, ScoredRoute]) -> dict[str, int]:
-    """Coverage counters (§9.3)."""
-    counts = {"LIVE": 0, "WARMING_UP": 0, "NO_DATA": 0}
+def compute_coverage(catalog: Catalog, trips: Mapping[str, ScoredTrip]) -> dict[str, int]:
+    """The ten Coverage counters (§7.6); ``trips`` is the whole universe."""
+    by_nation: dict[str, list[ScoredTrip]] = {}
+    for trip in trips.values():
+        by_nation.setdefault(trip.iso2, []).append(trip)
+    nations: dict[NationCoverage, int] = {"LIVE": 0, "WARMING_UP": 0, "NO_DATA": 0}
     for nation in catalog.nations:
-        nation_routes = [routes[route_key(o, c.code)] for c in nation.cities for o in settings.origins]
-        counts[nation_coverage(nation_routes)] += 1
-    all_routes = list(routes.values())
+        nations[nation_coverage(by_nation.get(nation.iso2, []))] += 1
+    every = list(trips.values())
     return {
         "nations_total": len(catalog.nations),
-        "live": counts["LIVE"],
-        "warming_up": counts["WARMING_UP"],
-        "no_data": counts["NO_DATA"],
-        "gateway_mapped": sum(1 for n in catalog.nations if is_gateway_nation(n)),
+        "live": nations["LIVE"],
+        "warming_up": nations["WARMING_UP"],
+        "no_data": nations["NO_DATA"],
+        "gateway_mapped": sum(1 for nation in catalog.nations if is_gateway_nation(nation)),
         "cities_total": len(catalog.cities()),
-        "routes_total": len(all_routes),
-        "routes_with_fares": sum(1 for r in all_routes if r.fare is not None),
-        "routes_verified": sum(1 for r in all_routes if r.status == "VERIFIED"),
-        "routes_warming": sum(1 for r in all_routes if r.status == "WARMING_UP"),
+        "trips_total": len(every),
+        "trips_with_fares": sum(1 for trip in every if trip.fare is not None),
+        "trips_verified": sum(1 for trip in every if trip.status == "VERIFIED"),
+        "trips_warming": sum(1 for trip in every if trip.status == "WARMING_UP"),
     }
 
 
-def baseline_maturity_pct(coverage: dict[str, int]) -> float:
-    """``round(100 * routes_verified / routes_with_fares, 1)``, or 0.0 when no route has a fare."""
-    with_fares = coverage.get("routes_with_fares", 0)
+def baseline_maturity_pct(coverage: Mapping[str, int]) -> float:
+    """``round(100 * trips_verified / trips_with_fares, 1)`` half-up, or 0.0 when no trip has a fare."""
+    with_fares = coverage.get("trips_with_fares", 0)
     if not with_fares:
         return 0.0
-    return round_half_up(100 * coverage.get("routes_verified", 0) / with_fares, 1)
+    return round_half_up(Decimal(100 * coverage.get("trips_verified", 0)) / Decimal(with_fares), 1)
 
 
-def compute_airport_routes(settings: Settings, routes: dict[str, ScoredRoute]) -> dict[str, dict[str, int]]:
-    """Per origin: routes tracked / with fares / verified (feeds telemetry AirportHealth)."""
-    out = {o: {"routes_tracked": 0, "routes_with_fares": 0, "routes_verified": 0} for o in settings.origins}
-    for r in routes.values():
-        bucket = out.setdefault(r.origin, {"routes_tracked": 0, "routes_with_fares": 0, "routes_verified": 0})
-        bucket["routes_tracked"] += 1
-        if r.fare is not None:
-            bucket["routes_with_fares"] += 1
-        if r.status == "VERIFIED":
-            bucket["routes_verified"] += 1
-    return out
+# ---- §8 dispatch ----------------------------------------------------------------------------------------
 
 
-# --------------------------------------------------------------------------- alert dispatch
-def idle_channel_statuses(secrets: Secrets) -> dict[str, str]:
-    """Statuses when nothing is dispatched: ``not_configured`` without secrets, else ``skipped``."""
+def idle_channel_statuses(secrets: Secrets) -> dict[str, ChannelStatus]:
+    """The statuses when there is nothing to send: ``not_configured`` without secrets, else ``skipped``."""
     return {
         "telegram": "skipped" if secrets.has_telegram else "not_configured",
         "email": "skipped" if secrets.has_email else "not_configured",
     }
 
 
-def _normalize_statuses(raw: Any) -> dict[str, str]:
-    out: dict[str, str] = {}
-    if isinstance(raw, dict):
-        for channel, status in raw.items():
-            if status not in CHANNEL_STATUSES:
-                log.warning("alerts: channel %s returned unknown status %r; treating as error", channel, status)
-                status = "error"
-            out[str(channel)] = status
+def _channel_statuses(raw: Any) -> dict[str, ChannelStatus]:
+    """One status per channel of CHANNELS: an unknown status counts as ``error``, a missing one as ``skipped``."""
+    reported = raw if isinstance(raw, Mapping) else {}
+    statuses: dict[str, ChannelStatus] = {}
     for channel in CHANNELS:
-        out.setdefault(channel, "skipped")
-    return out
+        status = reported.get(channel, "skipped")
+        if status not in _KNOWN_STATUSES:
+            log.warning("alerts: channel %s returned unknown status %r; treating it as error", channel, status)
+            status = "error"
+        statuses[channel] = status
+    return statuses
 
 
 def _interim_health(telemetry: TelemetryRecorder | None) -> dict[str, Any] | None:
@@ -301,12 +362,41 @@ def _interim_health(telemetry: TelemetryRecorder | None) -> dict[str, Any] | Non
     try:
         snapshot = telemetry.interim()
     except Exception:  # telemetry must never break alerting
-        log.exception("telemetry.interim() failed; alert footer will omit run health")
+        log.exception("telemetry.interim() failed; the alert footer leaves out the run health")
         return None
     return snapshot if isinstance(snapshot, dict) else None
 
 
-# --------------------------------------------------------------------------- the run
+def _dispatch(
+    new_deals: list[ScoredTrip],
+    notifier: Notifier | None,
+    context: dict[str, Any],
+    *,
+    settings: Settings,
+    secrets: Secrets,
+    catalog: Catalog,
+    send_alerts: bool,
+) -> dict[str, ChannelStatus]:
+    """The channel statuses of §8: disabled, idle, or what the notifier reports (``error`` when it raises)."""
+    if not settings.alerts.enabled or not send_alerts:
+        return {channel: "disabled" for channel in CHANNELS}
+    if not new_deals:
+        return idle_channel_statuses(secrets)
+    if notifier is None:
+        from .alerts import build_notifier
+
+        notifier = build_notifier(settings, secrets, catalog)
+    try:
+        raw: Any = notifier.dispatch(list(new_deals), context)
+    except Exception:  # a notifier must never take the run down
+        log.exception("alerts: the notifier raised; every channel is error")
+        raw = {channel: "error" for channel in CHANNELS}
+    return _channel_statuses(raw)
+
+
+# ---- the run --------------------------------------------------------------------------------------------
+
+
 def process_run(
     settings: Settings,
     secrets: Secrets,
@@ -321,106 +411,110 @@ def process_run(
     mode: BundleMode = "live",
     notifier: Notifier | None = None,
 ) -> EngineResult:
-    """Run the historical engine for one pipeline run (§2, §13).
+    """Steps 1 to 10 of §7 for one run.
 
-    * State lives under ``skywatch.paths.state_paths(data_dir)``. It is always *read* (mode-guarded)
-      so dry runs score realistically, and only *written* when ``persist`` is True.
-    * Observation day = ``skywatch.timeutil.today_utc(now)``.
-    * Alerts are dispatched only when ``send_alerts`` is True and ``settings.alerts.enabled``; the
-      ledger records deals only after at least one channel reported ``sent`` and only when persisting.
-
-    Raises ``StateModeError`` on a mode mismatch (live run vs non-live state, or a non-live run
-    pointed at the live ``data/`` dir).
+    State lives under ``skywatch.paths.state_paths(data_dir)``. The baselines and the ledger are always read
+    (mode-guarded) and written only when ``persist``; the offers are never written here. Raises
+    StateModeError and StateFileError from the stores.
     """
     now = ensure_utc(now)
-    today = today_utc(now)
+    run_day = today_utc(now)
+    ctx = TripContext.from_settings(settings, date.fromisoformat(run_day))
+    universe = trip_universe(catalog, ctx)
+
     data_dir = Path(data_dir)
     check_data_dir(data_dir, mode)
     paths = state_paths(data_dir)
-    windows = enabled_windows(settings)
-
     baselines = load_baselines(paths.baselines, mode=mode, window_days=settings.history.window_days)
-    stored = load_snapshots(paths.snapshots, mode=mode)
     ledger = load_ledger(paths.alerts_ledger, mode=mode)
+    store = ingest.offers
+    if store is None:
+        store = load_offers(paths.offers, mode=mode)
+        store.prune(universe)
 
-    # 1. Snapshots: fresh replaces per window; carried-forward fares expire by TTL / departure.
-    valid_keys = frozenset(catalog_route_keys(settings, catalog))
-    unknown = sum(1 for f in ingest.fares if f.key not in valid_keys)
-    if unknown:
-        log.warning("engine: ignored %d fares for routes outside the catalog", unknown)
-    fresh = best_fresh_fares(ingest.fares, valid_keys=valid_keys, windows=windows)
-    merge = merge_snapshots(stored, fresh, now=now, ttl_hours=settings.snapshots.ttl_hours, windows=windows)
+    derived = {
+        trip.key: derive_trip(trip, store, settings, ctx, now=now, checked=ingest.checked, mode=mode)
+        for trip in universe
+    }
+    for trip in universe:
+        info = derived[trip.key]
+        if info.fresh and info.fare is not None:
+            baselines.observe(trip, run_day, info.fare.price_usd)
+    baselines.trim(run_day, universe)
 
-    # 2. Baselines: only fresh fares add (daily-lowest) observations.
-    for (key, window), fare in sorted(fresh.items()):
-        baselines.observe(key, window, today, fare.price_usd)
-    baselines.trim(today)
+    trips = {trip.key: _score(trip, derived[trip.key], baselines, settings, ctx, run_day) for trip in universe}
+    provisional = provisional_value_scores(
+        ProvisionalInput(trip.key, trip.trip, trip.fare.price_usd, trip.distance_km)
+        for trip in trips.values()
+        if trip.fare is not None
+    )
+    for key, (score, color) in provisional.items():
+        trips[key].provisional_value_score = score
+        trips[key].provisional_color = color
 
-    # 3. Score every route, then aggregate.
-    routes = score_routes(settings, catalog, merge, baselines, today=today)
-    coverage = compute_coverage(settings, catalog, routes)
+    coverage = compute_coverage(catalog, trips)
     maturity = baseline_maturity_pct(coverage)
-    airport_routes = compute_airport_routes(settings, routes)
+    fresh = sum(1 for trip in trips.values() if trip.fresh)
 
-    # 4. Alerts: candidates (pre-dedup) -> new deals (ledger cooldown) -> notifier.
-    deals = select_candidates(routes.values(), settings)
+    deals = select_candidates(trips.values(), settings)
     new_deals = filter_new_deals(deals, ledger, settings.alerts, now=now)
-    if not settings.alerts.enabled or not send_alerts:
-        channels = {c: "disabled" for c in CHANNELS}
-    elif not new_deals:
-        channels = idle_channel_statuses(secrets)
-    else:
-        if not persist:
-            log.warning("alerts: sending without persistence; the dedup ledger will not record them")
-        if notifier is None:
-            from .alerts import build_notifier
-
-            notifier = build_notifier(settings, secrets, catalog)
-        context = {
-            "now": now,
-            "run_day": today,
-            "mode": mode,
-            "dashboard_url": settings.dashboard_url,
-            "health": _interim_health(telemetry),
-            "coverage": dict(coverage),
-            "baseline_maturity_pct": maturity,
-            "candidates_total": len(deals),
-        }
-        try:
-            raw = notifier.dispatch(list(new_deals), context)
-        except Exception:  # a notifier must never take the pipeline down
-            log.exception("alerts: notifier raised; marking channels as error")
-            raw = {c: "error" for c in CHANNELS}
-        channels = _normalize_statuses(raw)
-    sent_via = [c for c, s in sorted(channels.items()) if s == "sent"]
+    if new_deals and send_alerts and settings.alerts.enabled and not persist:
+        log.warning("alerts: sending without persistence; the cooldown ledger does not record them")
+    context = {
+        "now": now,
+        "run_day": run_day,
+        "mode": mode,
+        "dashboard_url": settings.dashboard_url,
+        "health": _interim_health(telemetry),
+        "coverage": dict(coverage),
+        "baseline_maturity_pct": maturity,
+        "candidates_total": len(deals),
+    }
+    channels = _dispatch(
+        new_deals, notifier, context, settings=settings, secrets=secrets, catalog=catalog, send_alerts=send_alerts
+    )
+    sent_via = sorted(channel for channel, status in channels.items() if status == "sent")
     alerts_sent = len(new_deals) if sent_via else 0
+    if telemetry is not None:
+        for channel, status in channels.items():
+            if status == "error":
+                telemetry.note(f"{channel}: {plural(len(new_deals), 'alert')} could not be sent (the log says why)")
     log.info(
-        "engine: %d routes, %d with fares, %d verified, %d candidates, %d new, alerts=%s",
-        coverage["routes_total"],
-        coverage["routes_with_fares"],
-        coverage["routes_verified"],
+        "engine: %d trips, %d with a fare, %d verified, %d fresh, %d candidates, %d new, alerts=%s",
+        coverage["trips_total"],
+        coverage["trips_with_fares"],
+        coverage["trips_verified"],
+        fresh,
         len(deals),
         len(new_deals),
         channels,
     )
 
-    # 5. Persist deterministic JSON state (never on dry runs).
     if persist:
         save_baselines(paths.baselines, baselines, mode=mode, now=now)
-        save_snapshots(paths.snapshots, merge.current, mode=mode, now=now)
         if alerts_sent:
             ledger.record(entries_for_deals(new_deals, now=now, channels=sent_via))
             ledger.prune(now, settings.alerts.ledger_retention_days)
             save_ledger(paths.alerts_ledger, ledger, mode=mode, now=now)
 
+    if telemetry is not None:
+        telemetry.add_stage(
+            "engine",
+            trips=coverage["trips_total"],
+            with_fare=coverage["trips_with_fares"],
+            verified=coverage["trips_verified"],
+            fresh=fresh,
+        )
+        telemetry.add_stage("alerts", candidates=len(deals), new=len(new_deals), sent=alerts_sent)
+
     return EngineResult(
-        routes=routes,
+        trips=trips,
         deals=deals,
+        new_deals=new_deals,
         alerts_sent=alerts_sent,
         alert_channels=channels,
         coverage=coverage,
         baseline_maturity_pct=maturity,
-        routes_updated=len({key for key, _ in fresh}),
-        airport_routes=airport_routes,
-        run_day=today,
+        run_day=run_day,
+        ctx=ctx,
     )

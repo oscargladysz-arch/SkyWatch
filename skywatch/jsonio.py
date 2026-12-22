@@ -61,7 +61,7 @@ def write_text_if_changed(path: Path | str, text: str) -> bool:
         try:
             if p.read_text(encoding="utf-8") == text:
                 return False
-        except OSError:
+        except (OSError, ValueError):  # unreadable, or no UTF-8 text: write it again
             pass
     p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)

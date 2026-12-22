@@ -1,64 +1,70 @@
 /**
- * Globe hover readouts. react-globe.gl renders these strings as HTML, so every data
- * value is escaped and every color is validated before it reaches a style attribute.
+ * Globe hover readouts (ARCHITECTURE.md §10.5). react-globe.gl renders these strings as HTML, so
+ * every data value is escaped and every color is validated before it reaches a style attribute.
  */
-import type { GlobeArc, GlobePoint, OriginInfo } from '../../types/bundles'
-import { NO_DATA_COLOR, WARMING_COLOR } from '../../lib/colors'
-import { type ColorMode, type StatusScores, routeColor, warmupText } from '../../lib/deals'
-import { escapeHtml as esc, formatInt, formatPriceDelta, formatStops, formatTrip, formatUsd } from '../../lib/format'
+import type { GlobePoint, TripRef } from '../../types/bundles'
+import { NO_DATA_COLOR, TIER_LABELS, WARMING_COLOR } from '../../lib/colors'
+import { type ColorMode, tripColor, warmupText } from '../../lib/deals'
+import { escapeHtml as esc, formatAge, formatPriceDelta, formatTrip, formatUsd, numberWord } from '../../lib/format'
+import { homeAirportsText, maxStopsText } from '../../lib/tripText'
 
-const ARROW =
-  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>'
+export interface TooltipContext {
+  mode: ColorMode
+  /** history.min_baseline_days, for "Warming up 2/7 days". */
+  requiredDays: number
+  nowMs: number
+}
 
-export function safeHex(color: string | null | undefined, fallback = NO_DATA_COLOR): string {
+function safeHex(color: string | null | undefined, fallback = NO_DATA_COLOR): string {
   return color && /^#[0-9A-Fa-f]{6}$/.test(color) ? color : fallback
 }
 
-function dealLine(r: StatusScores & { sample_days: number }, mode: ColorMode, requiredDays: number): string {
-  if (r.status === 'VERIFIED' && r.drop_pct !== null) {
-    const c = safeHex(routeColor(r, mode))
-    return `<span class="tt-key" style="background:${c}"></span><span class="tt-mono" style="color:${c};font-weight:700">${esc(formatPriceDelta(r.drop_pct))}</span><span class="tt-sub">vs median</span>`
-  }
-  if (r.status === 'WARMING_UP') {
-    const c = mode === 'preview' ? safeHex(routeColor(r, mode), WARMING_COLOR) : WARMING_COLOR
-    const preview =
-      mode === 'preview' && r.provisional_value_score !== null
-        ? `<span class="tt-sub">value ${esc(String(Math.round(r.provisional_value_score)))}/100</span>`
-        : ''
-    return `<span class="tt-key" style="background:${c}"></span><span class="tt-mono" style="color:${WARMING_COLOR}">${esc(warmupText(r.sample_days, requiredDays))}</span>${preview}`
-  }
-  return `<span class="tt-sub">No current fare</span>`
+function heading(city: string, nation: string): string {
+  return `<div class="tt-row"><span style="font-weight:700">${esc(city)}, ${esc(nation)}</span></div>`
 }
 
-export function arcTooltip(a: GlobeArc, cityName: string, nationName: string, mode: ColorMode, requiredDays: number): string {
-  const trip = formatTrip(a.depart_date, a.return_date, a.nights) + (a.window === 'flex' ? ' · flex' : '')
-  const carrier = [formatStops(a.stops), a.airline].filter(Boolean).join(' · ')
+/** The deal pill and the tier label, or the warming pill; the swatch has the color the globe draws. */
+function verdictLine(t: TripRef, ctx: TooltipContext): string {
+  const swatch = `<span class="tt-key" style="background:${safeHex(tripColor(t, ctx.mode))}"></span>`
+  const { drop_pct: drop, tier } = t.scores
+  if (t.status === 'VERIFIED' && drop !== null && tier !== null) {
+    const c = safeHex(t.scores.color)
+    return (
+      `<div class="tt-row">${swatch} <span class="tt-mono" style="color:${c};font-weight:700">${esc(`${formatPriceDelta(drop)} vs usual`)}</span> ` +
+      `<span class="tt-sub">${esc(TIER_LABELS[tier])}</span></div>`
+    )
+  }
+  return `<div class="tt-row">${swatch} <span class="tt-mono" style="color:${WARMING_COLOR}">${esc(warmupText(t.sample_days, ctx.requiredDays))}</span></div>`
+}
+
+function tripLines(t: TripRef, ctx: TooltipContext): string {
   return (
-    `<div class="tt-row"><span class="tt-route">${esc(a.origin)}</span>${ARROW}<span>${esc(cityName)}, ${esc(nationName)}</span></div>` +
-    `<div class="tt-row" style="margin-top:4px"><span class="tt-price">${esc(formatUsd(a.price_usd))}</span>${dealLine(a, mode, requiredDays)}</div>` +
-    `<div class="tt-sub tt-mono">${esc(trip)}</div>` +
-    `<div class="tt-sub">${esc(carrier)}</div>`
+    heading(t.city_name, t.nation) +
+    `<div class="tt-row" style="margin-top:4px"><span class="tt-trip">${esc(t.label)}</span> <span class="tt-sub">·</span> <span class="tt-price">${esc(formatUsd(t.price_usd))}</span></div>` +
+    `<div class="tt-sub tt-mono">${esc(formatTrip(t.depart_date, t.return_date, t.days))}</div>` +
+    verdictLine(t, ctx) +
+    `<div class="tt-sub">${esc(`Checked ${formatAge(t.observed_at, ctx.nowMs)}`)} · <span style="white-space:nowrap">${esc(`from ${t.origin} · ${maxStopsText(t.stops)}`)}</span></div>`
   )
 }
 
-export function cityTooltip(p: GlobePoint, withFares: number, mode: ColorMode, requiredDays: number): string {
-  const head = `<div class="tt-row"><span style="font-weight:700">${esc(p.city_name)}, ${esc(p.nation)}</span><span class="tt-sub tt-mono">${esc(p.city)}</span></div>`
-  if (!p.best) {
-    return `${head}<div class="tt-sub">No current fares from the six home airports</div>`
-  }
-  const b = p.best
-  return (
-    head +
-    `<div class="tt-row" style="margin-top:4px"><span class="tt-route">${esc(b.origin)}</span><span class="tt-price">${esc(formatUsd(b.price_usd))}</span>${dealLine(b, mode, requiredDays)}</div>` +
-    `<div class="tt-sub tt-mono">${esc(formatTrip(b.depart_date, b.return_date, b.nights))}</div>` +
-    `<div class="tt-sub">${esc(`${withFares} of 6 airports with fares`)}</div>`
-  )
+/** "{City}, {Nation}" / "{label} · $price" / dates / deal or warming pill / "Checked … · from JFK · nonstop". */
+export function arcTooltip(arc: TripRef, ctx: TooltipContext): string {
+  return tripLines(arc, ctx)
 }
 
-export function hubTooltip(o: OriginInfo, routesWithFares: number, isFiltered: boolean): string {
-  return (
-    `<div class="tt-row"><span class="tt-route">${esc(o.iata)}</span><span>${esc(o.short_name)}</span></div>` +
-    `<div class="tt-sub">${esc(`${formatInt(routesWithFares)} routes with fares`)}</div>` +
-    `<div class="tt-sub">${isFiltered ? 'Click to show all airports' : `Click to show only ${esc(o.iata)}`}</div>`
-  )
+/**
+ * A city point: the lines of the trip it shows; "No price" without one; and, when the trip filter
+ * names a type the city is too far for, "Not looked for. Too far for: {label}".
+ */
+export function pointTooltip(point: GlobePoint, shown: TripRef | null, tooFarFor: string | null, ctx: TooltipContext): string {
+  if (tooFarFor !== null) return `${heading(point.city_name, point.nation)}<div class="tt-sub">${esc(`Not looked for. Too far for: ${tooFarFor}`)}</div>`
+  if (shown) return tripLines(shown, ctx)
+  return `${heading(point.city_name, point.nation)}<div class="tt-sub">No price</div>`
+}
+
+/** "Home: the middle of your six home airports (EWR, …). Every price is the cheapest of the six." */
+export function homeTooltip(origins: readonly { iata: string }[]): string {
+  const codes = origins.map((o) => o.iata).join(', ')
+  const text = `the middle of your ${homeAirportsText(origins.length)} (${codes}). Every price is the cheapest of the ${numberWord(origins.length)}.`
+  return `<div><span style="font-weight:700">Home:</span> <span class="tt-sub">${esc(text)}</span></div>`
 }

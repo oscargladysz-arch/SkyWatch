@@ -1,372 +1,117 @@
-"""In-process fake Travelpayouts + SerpApi for ``--mock-api`` and tests (ARCHITECTURE.md §5.2, §11).
+"""An in-process fake of Kiwi.com's MCP server for --mock-api, --seed-demo and the tests (ARCHITECTURE.md §13).
 
-``mock_transport(...)`` returns an ``httpx.MockTransport`` that serves the three provider payload
-shapes of §5.2 so the *entire live code path* (ingest -> engine -> telemetry -> export) runs
-offline. Nothing here opens a socket.
+``mock_transport`` returns an ``httpx.MockTransport`` that answers in the format of the real server (§5.3), so the
+whole live code path runs offline. Nothing here opens a socket. Every request gets the first answer that applies:
 
-Endpoints emulated:
-* ``GET {tp}/aviasales/v3/prices_for_dates``: bulk (no ``destination``; paginated by
-  ``limit``/``page``, cheapest first) and gap-fill (``destination`` = city or airport code).
-* ``GET {tp}/aviasales/v3/get_latest_prices``: bulk cached prices (paginated).
-* ``GET {serpapi}/search.json?engine=google_travel_explore``: explore destinations.
-Travelpayouts requires the ``X-Access-Token`` header (or ``token`` param), SerpApi an ``api_key``;
-missing credentials get a 401 like the real services.
+1. HTTP 403 with the ``closed`` profile, 404 for anything but a POST to ``kiwi.base_url``, 400 for a request without
+   the headers of the protocol or without a JSON-RPC message.
+2. ``initialize`` gets the protocol version, the notification ``notifications/initialized`` HTTP 202, and a method
+   other than a call of ``search-flight`` a JSON-RPC error.
+3. With the ``mixed`` profile one search in fifty gets HTTP 502 or an answer that reports a failure. The draw depends
+   on the search and on the start of the run, so the same search in the same run always gets the same answer.
+4. Arguments the real server does not know, or in another form than it wants, get an answer that reports a failure;
+   dates in the past get an answer with an error text, as from the real server.
+5. Otherwise the answer holds the at most 15 cheapest round trips of ``skywatch.demo.pricing`` for the search, with
+   the prices of the day of the run. With ``mixed`` the cities of ``kiwi.self_transfer`` have offers only when a
+   self-transfer is allowed and Havana has none. About one itinerary in thirty is a hidden-city ticket, and most of
+   those to the big Nordic airports, where such tickets fill whole lists at the real server too. With ``generous``
+   all flights are nonstop and as fast as they can be, on every day.
 
-The fake fare universe (``MockWorld``) is deterministic per ``(seed, UTC day)``:
-* Prices come from ``skywatch.demo.pricing`` and move at most ~±6.5 % day to day, so no route
-  naturally drops >= 20 %. ``price_overrides`` (route key -> multiplier) injects deals.
-* Coverage is realistic: some nations have no service at all (NO_DATA), remote islands are
-  sparse and often flex-only, only ~70 % of routes appear in the bulk sweeps (the rest are found by
-  gap-fill), and rows that the filters must reject are mixed in (10-night stays, LGA departures,
-  business class, rows without ``origin_airport`` that rely on metro attribution).
+An itinerary has an id as from the real server: one part per flight of its tickets, joined by "|". The id of a
+hidden-city ticket names one flight more than the itinerary shows.
+
+Booking links are null, so no demo page leads to a booking. With a ``VirtualClock`` a search takes 0.3 to 2.5
+simulated seconds and every other request 0.1; without a clock answers take no time.
 """
 
 from __future__ import annotations
 
-import asyncio
-import itertools
-import math
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
-from functools import cached_property
-from typing import Any
-from urllib.parse import urlparse
-from zoneinfo import ZoneInfo
+import hashlib
+import json
+import re
+from collections.abc import Mapping
+from datetime import date, datetime
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from ..catalog import Catalog
-from ..config import Settings
-from ..models import route_key
+from ..ingest.wire import MAX_RESULTS, PROTOCOL_VERSION, SEARCH_TOOL
 from ..timeutil import ensure_utc, iso_utc
-from .pricing import (
-    PACIFIC_MICROSTATES,
-    REMOTE_ISLANDS,
-    base_fare,
-    next_weekday,
-    one_way_minutes,
-    pick_carrier,
-    route_distance_km,
-    signed,
-    typical_stops,
-    unit,
-)
+from .draw import unit
+from .pricing import Query, RoundTrip, day_factor, round_trips
 
-MOCK_TP_TOKEN = "mock-travelpayouts-token"
-MOCK_SERPAPI_KEY = "mock-serpapi-key"
+if TYPE_CHECKING:
+    from ..catalog import Catalog
+    from ..config import Settings
+    from .flights import Leg, Legs
+
 DEFAULT_MOCK_SEED = 7
+MOCK_PROFILES: tuple[str, ...] = ("mixed", "generous", "closed")
+NO_FARES_CITY = "HAV"
 
-#: Nations without any service in the mock world (exercises NO_DATA end to end).
-MOCK_NO_SERVICE: frozenset[str] = frozenset({"KP", "YE", "SY"})
-
-_US_EAST = "America/New_York"
+_FAILED_SEARCHES = 0.02
+_HIDDEN_CITY_TICKETS = 0.03
+_HIDDEN_CITY_HUBS = {"STO": 0.9, "CPH": 0.9, "HEL": 0.9}  # the share there
+_SEARCH_SECONDS = (0.3, 2.5)
+_QUICK_SECONDS = 0.1
+_PAGE = "<!DOCTYPE html><title>{0}</title><h1>{0}</h1>"
+_JSON = {"content-type": "application/json"}
+_STREAM = {"content-type": "text/event-stream"}
+_HTML = {"content-type": "text/html; charset=utf-8"}
+_DAY = re.compile(r"[0-9]{2}/[0-9]{2}/[0-9]{4}")
+_REQUIRED = ("flyFrom", "flyTo", "departureDate")
+_ARGUMENTS: dict[str, type] = {
+    "flyFrom": str,
+    "flyTo": str,
+    "departureDate": str,
+    "departureDateTo": str,
+    "returnDate": str,
+    "returnDateTo": str,
+    "nights_in_dst_from": int,
+    "nights_in_dst_to": int,
+    "max_fly_duration": int,
+    "price_from": int,
+    "dtime_from": int,
+    "ret_dtime_to": int,
+    "fly_days": str,
+    "ret_fly_days": str,
+    "adults": int,
+    "cabinClass": str,
+    "currency": str,
+    "sort": str,
+    "allow_self_transfer": bool,
+    "allow_diff_airport_connection": bool,
+}
 
 
 class VirtualClock:
-    """Monotonic virtual time. ``sleep`` advances it instantly, so rate limiting and backoff never
-    really wait. Pass ``clock=vc`` and ``sleep=vc.sleep`` to ``run_ingestion``."""
+    """Simulated monotonic time: ``sleep`` advances it at once, so nothing waits.
+
+    One clock serves one run: pass it as ``clock`` and its ``sleep`` as ``sleep`` to ``run_ingestion``, and the same
+    clock to ``mock_transport``, whose answers advance it by the time they take.
+    """
 
     def __init__(self, start: float = 1_000.0) -> None:
         self._start = float(start)
-        self._t = float(start)
+        self._now = float(start)
 
     def __call__(self) -> float:
-        return self._t
+        return self._now
+
+    def sleep(self, seconds: float) -> None:
+        """Advances the clock instead of waiting."""
+        self.advance(seconds)
+
+    def advance(self, seconds: float) -> None:
+        """Moves the clock forward; raises ValueError for a negative step, as time.sleep does."""
+        if seconds < 0:
+            raise ValueError(f"a clock cannot go back ({seconds} s)")
+        self._now += seconds
 
     @property
     def elapsed(self) -> float:
-        return self._t - self._start
-
-    def advance(self, seconds: float) -> None:
-        if seconds > 0:
-            self._t += float(seconds)
-
-    async def sleep(self, seconds: float) -> None:
-        self.advance(seconds)
-        await asyncio.sleep(0)
-
-
-@dataclass(frozen=True, slots=True)
-class MockOffer:
-    """One fake round-trip itinerary for a route on a given day."""
-
-    origin: str
-    city: str
-    dest_airport: str
-    depart: date
-    ret: date
-    price: int
-    airline: str
-    stops: int
-    minutes: int  # one-way duration
-    kind: str  # "anchor" | "fri" | "five" | "flex" | "long"
-
-    @property
-    def nights(self) -> int:
-        return (self.ret - self.depart).days
-
-
-class MockWorld:
-    """Deterministic fake fare universe for one catalog."""
-
-    def __init__(
-        self,
-        catalog: Catalog,
-        settings: Settings,
-        *,
-        seed: int = DEFAULT_MOCK_SEED,
-        price_overrides: Mapping[str, float] | None = None,
-        no_service: Iterable[str] = MOCK_NO_SERVICE,
-        variation: float = 0.045,
-    ) -> None:
-        self.catalog = catalog
-        self.settings = settings
-        self.seed = seed
-        self.price_overrides = {k.upper(): float(v) for k, v in (price_overrides or {}).items()}
-        self.no_service = frozenset(no_service)
-        self.variation = float(variation)
-        self.flex_enabled = settings.search.flex.enabled
-        self._base: dict[str, float] = {}
-
-    # ---- route properties (constant across days) ---------------------------------------
-    def _iso2(self, city: str) -> str:
-        return self.catalog.city(city).iso2
-
-    def _km(self, origin: str, city: str) -> float:
-        return route_distance_km(self.catalog.origin(origin), self.catalog.city(city))
-
-    def route_exists(self, origin: str, city: str) -> bool:
-        iso2 = self._iso2(city)
-        if iso2 in self.no_service:
-            return False
-        p = 0.93
-        if iso2 in PACIFIC_MICROSTATES:
-            p = 0.55
-        elif iso2 in REMOTE_ISLANDS:
-            p = 0.8
-        if origin == "DCA" and self._km(origin, city) > 9000:
-            p -= 0.1
-        return unit(self.seed, "exists", origin, city) < p
-
-    def flex_only(self, origin: str, city: str) -> bool:
-        iso2 = self._iso2(city)
-        p = 0.35 if iso2 in PACIFIC_MICROSTATES or iso2 in REMOTE_ISLANDS else 0.04
-        return unit(self.seed, "flex-only", origin, city) < p
-
-    def in_bulk(self, origin: str, city: str) -> bool:
-        """Route appears in the Stage-1 ``prices_for_dates`` sweep (else only gap-fill finds it)."""
-        if not self.route_exists(origin, city):
-            return False
-        iso2 = self._iso2(city)
-        p = 0.3 if iso2 in PACIFIC_MICROSTATES else (0.8 if self._km(origin, city) < 9000 else 0.6)
-        return unit(self.seed, "bulk", origin, city) < p
-
-    def in_latest(self, origin: str, city: str) -> bool:
-        """Route appears in the Stage-1 ``get_latest_prices`` sweep."""
-        return self.route_exists(origin, city) and unit(self.seed, "latest", origin, city) < 0.55
-
-    def in_explore(self, origin: str, city: str) -> bool:
-        """Route appears in SerpApi explore results for its origin."""
-        return self.in_bulk(origin, city) and unit(self.seed, "explore", origin, city) < 0.2
-
-    def base_price(self, origin: str, city: str) -> float:
-        key = route_key(origin, city)
-        if key not in self._base:
-            c = self.catalog.city(city)
-            self._base[key] = base_fare(
-                self.catalog.origin(origin), c, self.catalog.nation(c.iso2), seed=self.seed
-            )
-        return self._base[key]
-
-    # ---- daily offers --------------------------------------------------------------------
-    def offers(self, origin: str, city: str, day: date) -> list[MockOffer]:
-        """All itineraries the fake providers know for this route today (may include rejects)."""
-        if not self.route_exists(origin, city):
-            return []
-        c = self.catalog.city(city)
-        nation = self.catalog.nation(c.iso2)
-        km = self._km(origin, city)
-        stops = typical_stops(km, c.iso2, self.seed, origin, city)
-        minutes = one_way_minutes(km, stops, self.seed, origin, city)
-        airline = pick_carrier(nation.region, self.seed, origin, city)
-        dest_airport = c.airports[int(unit(self.seed, "arr", origin, city) * len(c.airports))]
-        move = 1.0 + self.variation * signed(self.seed, "day", day.isoformat(), origin, city)
-        weekly = 1.0 + 0.02 * math.sin(2 * math.pi * (day.weekday() + 7 * unit(self.seed, "phase", city)) / 7)
-        mult = self.price_overrides.get(route_key(origin, city), 1.0)
-        base = self.base_price(origin, city) * move * weekly * mult
-
-        weeks = 3 + int(unit(self.seed, "weeks", day.isoformat(), origin, city) * 10)
-        thu = next_weekday(day + timedelta(days=7 * weeks), 3)
-        plan: list[tuple[str, date, date, float]] = []
-        if not self.flex_only(origin, city):
-            plan += [
-                ("anchor", thu, thu + timedelta(days=4), 1.00),  # Thu -> Mon, 4 nights
-                ("fri", thu + timedelta(days=1), thu + timedelta(days=4), 1.04),  # Fri -> Mon, 3 nights
-                ("five", thu + timedelta(days=7), thu + timedelta(days=12), 1.07),  # Thu -> Tue, 5 nights
-            ]
-        if self.flex_enabled or self.flex_only(origin, city):
-            factor = 0.98 if self.flex_only(origin, city) else 1.02
-            plan.append(("flex", thu + timedelta(days=1), thu + timedelta(days=8), factor))  # Fri -> Fri, 7
-        if unit(self.seed, "long", origin, city) < 0.5:
-            plan.append(("long", thu, thu + timedelta(days=10), 0.90))  # rejected: 10 nights
-        return [
-            MockOffer(origin, city, dest_airport, dep, ret, max(49, round(base * f)), airline, stops, minutes, kind)
-            for kind, dep, ret, f in plan
-        ]
-
-    # ---- provider payloads ---------------------------------------------------------------
-    @cached_property
-    def _tz(self) -> dict[str, ZoneInfo | None]:
-        out: dict[str, ZoneInfo | None] = {}
-        for c in self.catalog.cities():
-            try:
-                out[c.code] = ZoneInfo(c.tz) if c.tz else None
-            except Exception:  # unknown zone / no tzdata: fall back to UTC offsets
-                out[c.code] = None
-        try:
-            out["__origin__"] = ZoneInfo(_US_EAST)
-        except Exception:
-            out["__origin__"] = None
-        return out
-
-    def _stamp(self, d: date, hh: int, mm: int, tz: ZoneInfo | None) -> str:
-        local = datetime(d.year, d.month, d.day, hh, mm)
-        if tz is None:
-            return local.strftime("%Y-%m-%dT%H:%M:00+00:00")
-        return local.replace(tzinfo=tz).isoformat()
-
-    def _dates_row(self, o: MockOffer, *, origin_airport: str | None) -> dict[str, Any]:
-        metro = self.catalog.origin(o.origin).metro
-        dep_h = 17 + int(unit(self.seed, "dep-h", o.origin, o.city) * 6)
-        ret_h = 7 + int(unit(self.seed, "ret-h", o.origin, o.city) * 10)
-        row: dict[str, Any] = {
-            "origin": metro,
-            "destination": o.city,
-            "destination_airport": o.dest_airport,
-            "price": o.price,
-            "airline": o.airline,
-            "flight_number": str(100 + int(unit(self.seed, "fn", o.origin, o.city, o.kind) * 8900)),
-            "departure_at": self._stamp(o.depart, dep_h, 5 * (o.price % 12), self._tz.get("__origin__")),
-            "return_at": self._stamp(o.ret, ret_h, 5 * ((o.price // 7) % 12), self._tz.get(o.city)),
-            "transfers": o.stops,
-            "return_transfers": o.stops,
-            "duration": 2 * o.minutes,
-            "duration_to": o.minutes,
-            "duration_back": o.minutes,
-            "link": f"/search/{o.origin}{o.depart:%d%m}{o.dest_airport}{o.ret:%d%m}1?t=mock{o.price}",
-        }
-        if origin_airport is not None:
-            row["origin_airport"] = origin_airport
-        return row
-
-    def prices_for_dates_rows(self, origin: str, day: date, *, destination: str | None = None) -> list[dict[str, Any]]:
-        """Bulk sweep (no destination) or one route (gap-fill), cheapest first."""
-        rows: list[dict[str, Any]] = []
-        if destination is not None:
-            city = self.catalog.city_for_code(destination)
-            if city is None:
-                return []
-            for o in self.offers(origin, city.code, day):
-                rows.append(self._dates_row(o, origin_airport=origin))
-        else:
-            nyc = self.catalog.origin(origin).metro == "NYC"
-            for city in self.catalog.cities():
-                if not self.in_bulk(origin, city.code):
-                    continue
-                for o in self.offers(origin, city.code, day):
-                    if o.kind in ("fri", "five"):
-                        continue  # bulk carries the anchor fare; gap-fill sees every itinerary
-                    no_airport = unit(self.seed, "no-airport", origin, city.code, o.kind) < 0.05
-                    rows.append(self._dates_row(o, origin_airport=None if no_airport else origin))
-                if nyc and unit(self.seed, "lga", origin, city.code) < 0.03:
-                    offers = self.offers(origin, city.code, day)
-                    if offers:  # LaGuardia is not monitored: the normalizer must reject it.
-                        lga = offers[0]
-                        cheaper = replace(lga, price=max(49, round(lga.price * 0.95)))
-                        rows.append(self._dates_row(cheaper, origin_airport="LGA"))
-        rows.sort(key=lambda r: (r["price"], r["destination"], r["departure_at"], r.get("origin_airport") or ""))
-        return rows
-
-    def latest_rows(self, origin: str, day: date, now: datetime) -> list[dict[str, Any]]:
-        """``get_latest_prices`` sweep: slightly stale cached prices, cheapest first."""
-        rows: list[dict[str, Any]] = []
-        metro = self.catalog.origin(origin).metro
-        for city in self.catalog.cities():
-            if not self.in_latest(origin, city.code):
-                continue
-            km = self._km(origin, city.code)
-            for o in self.offers(origin, city.code, day):
-                if o.kind not in ("fri", "five", "flex"):
-                    continue
-                stale = 1.0 + 0.05 * unit(self.seed, "stale", day.isoformat(), origin, city.code, o.kind)
-                business = unit(self.seed, "biz", origin, city.code, o.kind) < 0.03
-                hours = 1 + int(unit(self.seed, "found", day.isoformat(), origin, city.code, o.kind) * 40)
-                rows.append(
-                    {
-                        "origin": metro,
-                        "destination": city.code,
-                        "depart_date": o.depart.isoformat(),
-                        "return_date": o.ret.isoformat(),
-                        "value": round(o.price * stale * (3.1 if business else 1.0)),
-                        "number_of_changes": o.stops,
-                        "trip_class": 1 if business else 0,
-                        "gate": "MockGate",
-                        "found_at": iso_utc(ensure_utc(now) - timedelta(hours=hours)),
-                        "distance": int(round(km)),
-                        "actual": True,
-                        "duration": 2 * o.minutes,
-                    }
-                )
-        rows.sort(key=lambda r: (r["value"], r["destination"], r["depart_date"], r["return_date"]))
-        return rows
-
-    def explore_rows(self, origin: str, day: date) -> list[dict[str, Any]]:
-        """SerpApi ``google_travel_explore`` destinations for one departure airport."""
-        rows: list[dict[str, Any]] = []
-        for city in self.catalog.cities():
-            if not self.in_explore(origin, city.code):
-                continue
-            offers = {o.kind: o for o in self.offers(origin, city.code, day)}
-            o = offers.get("fri") or offers.get("anchor")
-            if o is None:
-                continue
-            nation = self.catalog.nation(city.iso2)
-            price = round(o.price * (0.99 + 0.04 * unit(self.seed, "serp", day.isoformat(), origin, city.code)))
-            rows.append(
-                {
-                    "name": city.name,
-                    "country": nation.name,
-                    "destination_airport": {"code": o.dest_airport},
-                    "start_date": o.depart.isoformat(),
-                    "end_date": o.ret.isoformat(),
-                    "flight_price": price,
-                    "airline": self.catalog.airline_name(o.airline) or o.airline,
-                    "airline_code": o.airline,
-                    "number_of_stops": o.stops,
-                    "flight_duration": o.minutes,
-                }
-            )
-        rows.sort(key=lambda r: (r["flight_price"], r["destination_airport"]["code"]))
-        return rows
-
-
-def _json(status: int, payload: Any, headers: Mapping[str, str] | None = None) -> httpx.Response:
-    return httpx.Response(status, json=payload, headers=dict(headers or {}))
-
-
-def _int_param(params: httpx.QueryParams, name: str, default: int) -> int:
-    try:
-        return max(1, int(params.get(name, default)))
-    except (TypeError, ValueError):
-        return default
-
-
-def _latency_ms(kind: str, n: int, seed: int) -> float:
-    """Deterministic lognormal-ish latency: p50 ~ 330 ms for gap-fill, slower bulk/SerpApi."""
-    median = {"bulk": 820.0, "route": 330.0, "serpapi": 2300.0}.get(kind, 400.0)
-    z = signed(seed, "lat", kind, n) * 1.2 + signed(seed, "lat2", kind, n) * 0.6
-    return median * math.exp(0.45 * z)
+        """Seconds since the start."""
+        return self._now - self._start
 
 
 def mock_transport(
@@ -375,71 +120,289 @@ def mock_transport(
     *,
     now: datetime,
     seed: int = DEFAULT_MOCK_SEED,
-    price_overrides: Mapping[str, float] | None = None,
-    world: MockWorld | None = None,
+    profile: str = "mixed",
     clock: VirtualClock | None = None,
-    inject_429_every: int = 0,
 ) -> httpx.MockTransport:
-    """In-process transport emulating Travelpayouts + SerpApi for the UTC day of ``now``.
+    """An in-process transport that answers like the source for the run that starts at ``now``.
 
-    Optional extras (beyond the §13 signature): ``price_overrides`` multiplies a route's prices
-    (e.g. ``{"JFK-REK": 0.6}`` injects a 40 % drop), ``world`` reuses a prepared ``MockWorld``,
-    ``clock`` is advanced by a simulated latency per request, and ``inject_429_every=N`` answers
-    every N-th Travelpayouts request with HTTP 429 + ``Retry-After: 1``.
+    Prices are those of the UTC day of ``now``; which searches fail depends on ``now`` itself. Every answer advances
+    ``clock``. Raises ValueError for an unknown profile.
     """
-    world = world or MockWorld(catalog, settings, seed=seed, price_overrides=price_overrides)
-    now = ensure_utc(now)
-    day = now.date()
-    tp = urlparse(settings.travelpayouts.base_url)
-    serp = urlparse(settings.serpapi.base_url)
-    counter = itertools.count(1)
-    tp_counter = itertools.count(1)
+    if profile not in MOCK_PROFILES:
+        raise ValueError(f"unknown mock profile {profile!r}; choose one of {', '.join(MOCK_PROFILES)}")
+    return httpx.MockTransport(_FakeSource(catalog, settings, now=now, seed=seed, profile=profile, clock=clock).handle)
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        n = next(counter)
-        url = request.url
-        params = url.params
-        if url.host == tp.hostname and url.path.rstrip("/").endswith(("prices_for_dates", "get_latest_prices", "latest")):
-            token = request.headers.get("X-Access-Token") or params.get("token")
-            if not token:
-                return _json(401, {"success": False, "data": None, "error": "Unauthorized"})
-            if inject_429_every and next(tp_counter) % inject_429_every == 0:
-                return _json(429, {"success": False, "error": "Too Many Requests"}, {"Retry-After": "1"})
-            origin = (params.get("origin") or "").upper()
-            limit = _int_param(params, "limit", 30)
-            page = _int_param(params, "page", 1)
-            known = origin in catalog.origin_codes
-            if url.path.rstrip("/").endswith("prices_for_dates"):
-                destination = params.get("destination")
-                if clock is not None:
-                    clock.advance(_latency_ms("route" if destination else "bulk", n, seed) / 1000.0)
-                rows = world.prices_for_dates_rows(origin, day, destination=destination) if known else []
-            else:
-                if clock is not None:
-                    clock.advance(_latency_ms("bulk", n, seed) / 1000.0)
-                rows = world.latest_rows(origin, day, now) if known else []
-            start = (page - 1) * limit
-            return _json(200, {"success": True, "currency": "usd", "data": rows[start : start + limit]})
 
-        if url.host == serp.hostname and url.path == (serp.path or "/search.json"):
-            if not params.get("api_key"):
-                return _json(401, {"error": "Invalid API key. Your API key should be here: https://serpapi.com/manage-api-key"})
-            if params.get("engine") != "google_travel_explore":
-                return _json(400, {"error": f"Unsupported engine: {params.get('engine')!r}"})
-            if clock is not None:
-                clock.advance(_latency_ms("serpapi", n, seed) / 1000.0)
-            origin = (params.get("departure_id") or "").upper()
-            rows = world.explore_rows(origin, day) if origin in catalog.origin_codes else []
-            return _json(
-                200,
-                {
-                    "search_metadata": {"id": f"mock-{origin}-{day.isoformat()}", "status": "Success"},
-                    "search_parameters": {k: v for k, v in params.items() if k != "api_key"},
-                    "destinations": rows,
-                },
+class _Refused(Exception):
+    """The arguments of a search are not what the server wants."""
+
+
+class _FakeSource:
+    """The fake server of one run."""
+
+    def __init__(
+        self,
+        catalog: Catalog,
+        settings: Settings,
+        *,
+        now: datetime,
+        seed: int,
+        profile: str,
+        clock: VirtualClock | None,
+    ) -> None:
+        self._catalog = catalog
+        self._url = httpx.URL(settings.kiwi.base_url)
+        self._areas = settings.home_areas
+        self._self_transfer = frozenset(settings.kiwi.self_transfer)
+        self._run = iso_utc(now)
+        self._today = ensure_utc(now).date()
+        self._seed = seed
+        self._profile = profile
+        self._clock = clock
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        """Answers one request and advances the clock by the time the answer takes."""
+        status, headers, text, seconds = self._answer(request)
+        if self._clock is not None:
+            self._clock.advance(seconds)
+        return httpx.Response(status, headers=headers, content=text.encode("utf-8"))
+
+    def _answer(self, request: httpx.Request) -> tuple[int, dict[str, str], str, float]:
+        """(HTTP status, headers, body, seconds it takes) by the rules of the module docstring."""
+        if self._profile == "closed":
+            return 403, _HTML, _PAGE.format("403 Forbidden"), _QUICK_SECONDS
+        if request.method != "POST" or request.url != self._url:
+            return 404, _HTML, _PAGE.format("404 Not Found"), _QUICK_SECONDS
+        message = _message(request)
+        if message is None:
+            return 400, _JSON, _error(None, -32700, "not a JSON-RPC message with the headers of the protocol"), _QUICK_SECONDS
+        method, request_id = message["method"], message.get("id")
+        if method == "initialize":
+            result: dict[str, Any] = {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "skywatch-fake-source", "version": "1.0"},
+            }
+            return 200, _STREAM, _event(request_id, result), _QUICK_SECONDS
+        if request.headers.get("mcp-protocol-version") != PROTOCOL_VERSION:
+            return 400, _JSON, _error(request_id, -32600, "no session with this protocol version"), _QUICK_SECONDS
+        if method == "notifications/initialized":
+            return 202, {}, "", _QUICK_SECONDS
+        params = message.get("params")
+        if method != "tools/call" or not isinstance(params, Mapping) or params.get("name") != SEARCH_TOOL:
+            return 200, _STREAM, _error(request_id, -32601, "no such method or tool", stream=True), _QUICK_SECONDS
+        return self._search(request_id, params.get("arguments"))
+
+    def _search(self, request_id: Any, arguments: Any) -> tuple[int, dict[str, str], str, float]:
+        key = (self._seed, "search", json.dumps(arguments, sort_keys=True), self._run)
+        low, high = _SEARCH_SECONDS
+        seconds = low + (high - low) * unit(*key, "seconds")
+        if self._profile == "mixed" and unit(*key, "fails") < _FAILED_SEARCHES:
+            if unit(*key, "how") < 0.5:
+                return 502, _HTML, _PAGE.format("502 Bad Gateway"), seconds
+            return 200, _STREAM, _event(request_id, _failure("the search took too long")), seconds
+        try:
+            query, self_transfer, price_from = _read_arguments(arguments)
+        except _Refused as exc:
+            return 200, _STREAM, _event(request_id, _failure(f"Input validation error: {exc}")), _QUICK_SECONDS
+        content: dict[str, Any] = {"query": f"{','.join(query.origins)} to {','.join(query.airports)}", "error": None}
+        if query.depart_from < self._today:
+            content.update(currency=None, passengers=None, resultsCount=0, itineraries=[], searchTimeMs=2)
+            content["error"] = f"These dates are in the past: {query.depart_from}"
+        else:
+            itineraries = self._itineraries(query, self_transfer, price_from)
+            content.update(
+                currency="USD",
+                passengers={"adults": 1, "children": 0, "infants": 0},
+                resultsCount=len(itineraries),
+                itineraries=itineraries,
+                searchTimeMs=round(seconds * 1000),
             )
+        text = f"{content['resultsCount']} results"  # the real server repeats the whole content here as a text
+        result = {"content": [{"type": "text", "text": text}], "isError": False, "structuredContent": content}
+        return 200, _STREAM, _event(request_id, result), seconds
 
-        # Never echo the query string: it may carry an api_key.
-        return _json(404, {"error": f"mock API has no route for {request.method} {url.host}{url.path}"})
+    def _itineraries(self, query: Query, self_transfer: bool, price_from: int) -> list[dict[str, Any]]:
+        """The cheapest round trips for the search that cost at least ``price_from``, at most MAX_RESULTS."""
+        found = {city.code: city for city in map(self._catalog.city_for_code, query.airports) if city is not None}
+        if len(found) != 1:
+            return []
+        (city,) = found.values()
+        easy = self._profile == "generous"
+        if not easy and (city.code == NO_FARES_CITY or (city.code in self._self_transfer and not self_transfer)):
+            return []
+        region = self._catalog.nation(city.iso2).region
+        trips = round_trips(city, region, self._catalog.origins, self._areas, query, self._seed, easy=easy)
+        factors = {trip.length: day_factor(city, trip.length, self._today, self._seed) for trip in trips}
+        priced = [(int(trip.price * factors[trip.length] + 0.5), trip) for trip in trips]
+        priced.sort(key=lambda item: item[0])  # stable, so equal prices keep the order of round_trips
+        listed = [item for item in priced if item[0] >= price_from][:MAX_RESULTS]
+        hidden = 0.0 if easy else _HIDDEN_CITY_HUBS.get(city.code, _HIDDEN_CITY_TICKETS)
+        return [_itinerary(price, trip, self._seed, hidden) for price, trip in listed]
 
-    return httpx.MockTransport(handler)
+
+# ---- requests ------------------------------------------------------------------------------------
+
+
+def _message(request: httpx.Request) -> dict[str, Any] | None:
+    """The JSON-RPC message of a request that has the headers of the protocol, else None."""
+    accept = request.headers.get("accept", "")
+    if request.headers.get("content-type") != "application/json":
+        return None
+    if "application/json" not in accept or "text/event-stream" not in accept:
+        return None
+    try:
+        message = json.loads(request.content)
+    except ValueError:
+        return None
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
+        return None
+    return message
+
+
+def _read_arguments(raw: Any) -> tuple[Query, bool, int]:
+    """(the query, whether a self-transfer is allowed, the lowest price); _Refused for anything else."""
+    if not isinstance(raw, dict):
+        raise _Refused("no arguments")
+    for name, value in raw.items():
+        if name not in _ARGUMENTS:
+            raise _Refused(f"unknown argument {name}")
+        if type(value) is not _ARGUMENTS[name]:
+            raise _Refused(f"{name} must be {_ARGUMENTS[name].__name__}")
+    for name in _REQUIRED:
+        if name not in raw:
+            raise _Refused(f"{name} is required")
+    if raw.get("adults", 1) != 1 or raw.get("cabinClass", "M") != "M" or raw.get("sort", "price") != "price":
+        raise _Refused("the fake source knows one adult, economy and the order by price")
+    if raw.get("currency") != "USD":
+        raise _Refused("the fake source has prices in USD only")
+    depart_from = _day(raw["departureDate"])
+    return_from = _day(raw["returnDate"]) if "returnDate" in raw else None
+    nights = (raw.get("nights_in_dst_from"), raw.get("nights_in_dst_to"))
+    if nights[0] is None or nights[1] is None or not 0 <= nights[0] <= nights[1]:
+        raise _Refused("nights_in_dst_from and nights_in_dst_to must be a range")
+    query = Query(
+        origins=_codes(raw["flyFrom"]),
+        airports=_codes(raw["flyTo"]),
+        depart_from=depart_from,
+        depart_to=_day(raw["departureDateTo"]) if "departureDateTo" in raw else depart_from,
+        return_from=return_from,
+        return_to=_day(raw["returnDateTo"]) if "returnDateTo" in raw else return_from,
+        nights_min=nights[0],
+        nights_max=nights[1],
+        depart_weekdays=_weekdays(raw.get("fly_days")),
+        return_weekdays=_weekdays(raw.get("ret_fly_days")),
+        max_minutes=raw["max_fly_duration"] * 60 if "max_fly_duration" in raw else None,
+        depart_hour_from=_hour(raw.get("dtime_from", 0)),
+        return_hour_to=_hour(raw.get("ret_dtime_to", 23)),
+    )
+    if query.depart_to < query.depart_from or (query.return_from and query.return_to and query.return_to < query.return_from):
+        raise _Refused("a range of dates ends before it begins")
+    self_transfer = raw.get("allow_self_transfer", True) and raw.get("allow_diff_airport_connection", True)
+    price_from = raw.get("price_from", 0)
+    if price_from < 0:
+        raise _Refused("price_from must be at least 0")
+    return query, self_transfer, price_from
+
+
+def _day(value: str) -> date:
+    if not _DAY.fullmatch(value):
+        raise _Refused(f"{value!r} is not a date written dd/mm/yyyy")
+    try:
+        return date(int(value[6:]), int(value[3:5]), int(value[:2]))
+    except ValueError as exc:
+        raise _Refused(f"there is no day {value}") from exc
+
+
+def _hour(value: int) -> int:
+    if not 0 <= value <= 23:
+        raise _Refused(f"{value} is not an hour from 0 to 23")
+    return value
+
+
+def _codes(value: str) -> tuple[str, ...]:
+    if len(value) > 100 or not re.fullmatch(r"[A-Z0-9]{3}(,[A-Z0-9]{3})*", value):
+        raise _Refused(f"{value!r} is not a list of codes")
+    return tuple(value.split(","))
+
+
+def _weekdays(value: str | None) -> frozenset[int] | None:
+    """date.weekday() numbers; the server counts from Sunday = 0."""
+    if value is None:
+        return None
+    if not re.fullmatch(r"[0-6](,[0-6])*", value):
+        raise _Refused(f"{value!r} is not a list of weekdays")
+    return frozenset((int(day) - 1) % 7 for day in value.split(","))
+
+
+# ---- answers -------------------------------------------------------------------------------------
+
+
+def _event(request_id: Any, result: Mapping[str, Any]) -> str:
+    message = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result}, separators=(",", ":"))
+    return f"event: message\r\ndata: {message}\r\n\r\n"
+
+
+def _error(request_id: Any, code: int, message: str, *, stream: bool = False) -> str:
+    text = json.dumps({"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}})
+    return f"event: message\r\ndata: {text}\r\n\r\n" if stream else text
+
+
+def _failure(text: str) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": text}], "isError": True}
+
+
+def _itinerary(price: int, trip: RoundTrip, seed: int, hidden_share: float) -> dict[str, Any]:
+    flights = [f"{leg.number} {leg.departs.isoformat()}" for leg in (*trip.outbound, *trip.inbound)]
+    if unit(seed, "hidden city", *flights) < hidden_share:
+        flights.append("the flight you would have to skip")
+    ident = "|".join(hashlib.sha256(flight.encode("utf-8")).hexdigest()[:24] for flight in flights)
+    outbound, inbound = _direction(trip.outbound), _direction(trip.inbound)
+    return {
+        "id": ident,
+        "tripType": "return",
+        "price": float(price),
+        "priceFormatted": f"{price} USD",
+        "totalDurationSeconds": outbound["durationSeconds"] + inbound["durationSeconds"],
+        "bookingUrl": None,
+        "baggage": {
+            "personalItem": 1,
+            "cabinBag": int(unit(seed, "cabin bag", ident) < 0.7),
+            "checkedBag": int(unit(seed, "checked bag", ident) < 0.35),
+        },
+        "outbound": outbound,
+        "inbound": inbound,
+    }
+
+
+def _direction(legs: Legs) -> dict[str, Any]:
+    first, last = legs[0], legs[-1]
+    return {
+        "from": first.origin,
+        "to": last.dest,
+        "departureTime": _local(first.departs),
+        "arrivalTime": _local(last.arrives),
+        "durationSeconds": round(last.arrives.timestamp() - first.departs.timestamp()),
+        "stops": len(legs) - 1,
+        "route": [first.origin, *(leg.dest for leg in legs)],
+        "cabinClass": "Economy",
+        "segments": [_segment(leg) for leg in legs],
+    }
+
+
+def _segment(leg: Leg) -> dict[str, Any]:
+    return {
+        "from": leg.origin,
+        "to": leg.dest,
+        "departureTime": _local(leg.departs),
+        "arrivalTime": _local(leg.arrives),
+        "durationSeconds": leg.minutes * 60,
+        "carrier": leg.number[:2],
+        "carrierName": leg.airline,
+        "flightNumber": leg.number,
+        "cabinClass": "Economy",
+    }
+
+
+def _local(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%S")

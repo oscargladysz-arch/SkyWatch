@@ -1,15 +1,15 @@
 import type { Sparkline as SparklineData } from '../types/bundles'
-import { formatUsd } from '../lib/format'
+import { formatUsd, plural } from '../lib/format'
 
 interface SparklineProps {
   data: SparklineData | null
-  /** Prior median (baseline reference line). */
+  /** The usual price (baseline median), drawn as a dashed line. */
   median: number | null
-  /** Current fare price (end marker). */
+  /** The current price (end marker); null for a trip without a price. */
   current: number | null
-  /** Route color for the current-price marker. */
+  /** Color of the current-price marker. */
   color: string
-  /** Accessible subject, e.g. "JFK to Tokyo". */
+  /** Accessible subject, e.g. "Long weekend in Reykjavik". */
   subject: string
   width?: number
   height?: number
@@ -18,16 +18,18 @@ interface SparklineProps {
 const SURFACE = '#0D1422'
 
 /**
- * Compact price history: daily lowest prices (gaps where a day had no observation),
- * a dashed reference line at the prior median, and the current price as the end dot.
+ * Compact price history: one small dot per day with a price, a dashed line at the usual price, and the
+ * current price as a larger dot at the right end, which is the run day. A trip is not checked every day,
+ * so days can be without a price: a solid line joins neighbouring days only, and a fainter one leads
+ * across the gaps to the current price. One day with a price is no history yet.
  */
 export function Sparkline({ data, median, current, color, subject, width = 96, height = 28 }: SparklineProps) {
   const values = data?.values ?? []
   const observed = values.filter((v): v is number => v !== null)
-  if (observed.length === 0 && current === null) {
+  if (observed.length < 2) {
     return (
-      <span className="inline-block text-2xs text-ink-3" style={{ width }} aria-label={`${subject}: no price history yet`}>
-        no history
+      <span className="inline-block text-2xs text-ink-3" style={{ minWidth: width }}>
+        No price history yet
       </span>
     )
   }
@@ -42,30 +44,24 @@ export function Sparkline({ data, median, current, color, subject, width = 96, h
     lo -= 1
     hi += 1
   }
-  const n = Math.max(values.length, 1)
+  const n = values.length
   const x = (i: number) => (n === 1 ? width - pad : pad + (i * (width - 2 * pad)) / (n - 1))
   const y = (v: number) => pad + (1 - (v - lo) / (hi - lo)) * (height - 2 * pad)
 
-  // Break the line at missing days instead of interpolating across them.
-  const segments: string[] = []
-  let seg = ''
-  values.forEach((v, i) => {
-    if (v === null) {
-      if (seg) segments.push(seg)
-      seg = ''
-      return
-    }
-    seg += `${seg ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`
+  const at = (i: number, v: number) => `${x(i).toFixed(1)} ${y(v).toFixed(1)}`
+  const seen = values.flatMap((v, i) => (v === null ? [] : [{ i, v }]))
+  const trail = seen.map((p) => at(p.i, p.v))
+  if (current !== null) trail.push(at(n - 1, current))
+  // Neighbouring days with a price, as pairs of points; a day without a neighbour is only its dot.
+  const steps = seen.flatMap((p, k) => {
+    const next = seen[k + 1]
+    return next?.i === p.i + 1 ? [`M${at(p.i, p.v)}L${at(next.i, next.v)}`] : []
   })
-  if (seg) segments.push(seg)
 
-  const endValue = current ?? observed[observed.length - 1]
-  const endX = values.length ? x(values.length - 1) : width - pad
-  const days = values.length
   const label =
-    `${subject}: ${days} day price history` +
-    (median !== null ? `, prior median ${formatUsd(median)}` : '') +
-    (current !== null ? `, current ${formatUsd(current)}` : '')
+    `${subject}: daily lowest price over ${plural(n, 'day')}` +
+    (median !== null ? `, usually ${formatUsd(median)}` : '') +
+    (current !== null ? `, now ${formatUsd(current)}` : '')
 
   return (
     <svg
@@ -87,14 +83,20 @@ export function Sparkline({ data, median, current, color, subject, width = 96, h
           strokeWidth={1}
           strokeDasharray="2 2"
           opacity={0.8}
-        />
+        >
+          <title>usual</title>
+        </line>
       )}
-      {segments.map((d) => (
-        <path key={d} d={d} fill="none" stroke="#94A3B8" strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
+      {trail.length > 1 && (
+        <path data-part="trail" d={`M${trail.join('L')}`} fill="none" stroke="#94A3B8" strokeWidth={1} strokeLinejoin="round" opacity={0.45} />
+      )}
+      {steps.length > 0 && (
+        <path data-part="steps" d={steps.join('')} fill="none" stroke="#94A3B8" strokeWidth={1.5} strokeLinecap="round" />
+      )}
+      {seen.map((p) => (
+        <circle key={p.i} data-part="seen" cx={x(p.i)} cy={y(p.v)} r={1.5} fill="#94A3B8" />
       ))}
-      {endValue !== undefined && (
-        <circle cx={endX} cy={y(endValue)} r={3} fill={color} stroke={SURFACE} strokeWidth={1.5} />
-      )}
+      {current !== null && <circle data-part="current" cx={x(n - 1)} cy={y(current)} r={3} fill={color} stroke={SURFACE} strokeWidth={1.5} />}
     </svg>
   )
 }

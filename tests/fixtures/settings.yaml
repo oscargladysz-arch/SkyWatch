@@ -1,0 +1,83 @@
+# The settings that the tests run on, in Python (tests/conftest.py) and in web/ (src/test/contract.test.ts).
+# They are a copy, so that a change of config/settings.yaml, such as a new break or another travel-time limit,
+# fails no test. history.min_baseline_days is 3 here on purpose: the tests then need fewer days of prices.
+schema_version: 2
+
+origins: [EWR, JFK, PHL, IAD, BWI, DCA]
+home_areas: [[EWR, JFK], [PHL], [IAD, BWI, DCA]]
+
+search:
+  currency: usd
+  market: us
+  horizon_days: 365
+  min_lead_days: 1
+
+calendar:
+  name: GW spring 2027
+  note: "Winter break 2026-27 is not configured, so SkyWatch looks for no break trip in it. One entry under calendar.breaks in config/settings.yaml adds it."
+  breaks:
+    - id: spring-2027
+      name: Spring break
+      first_day: 2027-03-04
+      last_day: 2027-03-14
+    - id: postgrad-2027
+      name: After graduation
+      first_day: 2027-05-17
+      last_day: 2027-07-16
+  blackouts:
+    - {id: fall-finals-2026, name: Fall finals, first_day: 2026-12-11, last_day: 2026-12-17}
+    - {id: spring-finals-2027, name: Spring finals, first_day: 2027-05-01, last_day: 2027-05-07}
+    - {id: commencement-2027, name: Commencement weekend, first_day: 2027-05-13, last_day: 2027-05-16}
+
+trips:
+  return_slack_minutes: 45
+  # The first day of a long weekend and of a break counts as a class day: no take-off before this hour on it (0 to
+  # 23, local time; 0 = at any time). 5 leaves out the flights shortly after midnight, for which you would leave home
+  # on Wednesday evening. For trips after your last class set the hour from which you can fly, such as 17.
+  first_day_from_hour: 5
+  long_weekend: {enabled: true, depart_weekday: THU, nights: 3, max_travel_minutes: 360}
+  break_8:      {enabled: true, days_min: 8,  days_max: 10, max_travel_minutes: 600}
+  break_11:     {enabled: true, days_min: 11, days_max: 21, max_travel_minutes: null}
+
+kiwi:
+  enabled: true
+  base_url: https://mcp.kiwi.com
+  user_agent: "SkyWatch/1.0 (personal flight-deal monitor)"
+  timeout_seconds: 60
+  min_gap_seconds: 3
+  max_requests_per_run: 250
+  time_budget_seconds: 1200
+  max_error_streak: 5
+  recheck_deals: 15
+  self_transfer: [BWN, PBH, VLI, MTS, HAH, MSU, HIR, DIL, INU, MAJ, PNI, TBU, TRW, FUN, BZV]
+
+state:
+  fare_ttl_hours: 168
+
+history:
+  window_days: 180
+  min_baseline_days: 3
+  sparkline_days: 60
+
+scoring:
+  clamp_pct: 40
+
+alerts:
+  enabled: true
+  min_drop_pct: 20
+  cooldown_hours: 72
+  rearm_drop_pct: 5
+  cooldown_scope: route
+  telegram_max_cards: 5
+  ledger_retention_days: 30
+
+dashboard:
+  url: null
+
+schedule:
+  cron: "17 * * * *"
+  cadence_hours: 6
+  tolerance_minutes: 30
+
+telemetry:
+  max_runs: 60

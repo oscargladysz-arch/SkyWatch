@@ -1,110 +1,159 @@
-import { ChevronRight, Clock3 } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { SummaryBundle, TelemetryDoc } from '../types/bundles'
 import type { DataError } from '../lib/data'
-import { formatCountdown, formatInt, formatLatency, formatPct, formatRelative, formatUtc } from '../lib/format'
+import { NOT_AVAILABLE, formatInt, formatPct, formatRelative, formatUtc, plural } from '../lib/format'
 import { useNow } from '../lib/hooks'
-import { isStale, nextCronRun, parseCron } from '../lib/schedule'
-import { HEALTH_COLOR, cx } from '../lib/status'
-import { HealthIcon } from './ui'
+import { isStale, nextScrape, nextScrapeSentence, nextScrapeShort } from '../lib/schedule'
+import { HEALTH_COLOR, cx, providerName, stopReasonText } from '../lib/status'
+import { HealthBadge, ProviderStatusBadge, StaleTag } from './ui'
 
 interface TelemetryStripProps {
-  summary: SummaryBundle | null
+  summary: SummaryBundle
   telemetry: TelemetryDoc | null
   telemetryError: DataError | null
   /** True while the Telemetry & Health view is open. */
   active: boolean
 }
 
-function Cell({ label, children, sub, className }: { label: string; children: ReactNode; sub?: ReactNode; className?: string }) {
+const LOADING = 'Loading…'
+/** Relative times ("2h 14m ago") and the next scrape count from a clock that ticks every 15 seconds. */
+const CLOCK_MS = 15_000
+const DAY_MS = 24 * 3_600_000
+/** The beacon without telemetry (ink-3). */
+const NO_HEALTH_COLOR = '#7A8AA3'
+
+/**
+ * The cells sit above the link that covers the strip and let clicks through to it. An element with a title takes
+ * pointer events back, so that its title shows on hover; this copy of the link inside it takes the clicks.
+ */
+function LinkUnderTitle() {
+  return <a href="#telemetry" tabIndex={-1} aria-hidden className="absolute inset-0" />
+}
+
+// Only the single row of wide screens cuts long values off; narrower grids wrap them, because a phone has no
+// hover to show the rest.
+function Cell({ label, children, sub, title }: { label: string; children: ReactNode; sub?: ReactNode; title?: string }) {
   return (
-    <div className={cx('min-w-0 border-line px-3 py-2 lg:border-l', className)}>
-      <dt className="truncate text-2xs text-ink-3">{label}</dt>
-      <dd className="num truncate text-[0.8125rem] leading-5 text-ink">{children}</dd>
-      {sub !== undefined && <dd className="num truncate text-2xs text-ink-3">{sub}</dd>}
+    <div className={cx('min-w-0 border-line px-3 py-2 xl:border-l', title !== undefined && 'pointer-events-auto relative')} title={title}>
+      <dt className="text-2xs text-ink-3 xl:truncate">{label}</dt>
+      <dd className="num text-[0.8125rem] leading-5 text-ink xl:truncate">
+        {children}
+        {title !== undefined && <LinkUnderTitle />}
+      </dd>
+      {sub !== undefined && <dd className="text-2xs text-ink-3 xl:truncate">{sub}</dd>}
+    </div>
+  )
+}
+
+function HealthCell({ telemetry, telemetryError, nowMs }: { telemetry: TelemetryDoc | null; telemetryError: DataError | null; nowMs: number }) {
+  const health = telemetry?.health ?? null
+  const stale = telemetry !== null && isStale(telemetry.schedule, telemetry.mode, nowMs)
+  const beacon = health ? HEALTH_COLOR[health.status] : NO_HEALTH_COLOR
+  const missing = telemetryError?.kind === 'upgrade' ? 'Telemetry is being upgraded' : 'Telemetry unavailable'
+  return (
+    <div className="col-span-2 flex min-w-0 items-center gap-2.5 px-4 py-2 sm:col-span-1">
+      <span
+        aria-hidden
+        className={cx('size-2.5 shrink-0 rounded-full', health?.status === 'HEALTHY' && !stale && 'beacon-live')}
+        style={{ background: beacon, color: beacon, boxShadow: `0 0 10px ${beacon}` }}
+      />
+      <div className="min-w-0">
+        <dt className="text-2xs text-ink-3">Health</dt>
+        <dd className="flex items-center gap-1.5">
+          {telemetry && health ? (
+            <>
+              <HealthBadge status={health.status} size="md" />
+              {stale && (
+                <span className="pointer-events-auto relative">
+                  <StaleTag cadenceHours={telemetry.schedule.cadence_hours}>
+                    <LinkUnderTitle />
+                  </StaleTag>
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="text-[0.8125rem] text-ink-2">{telemetryError ? missing : LOADING}</span>
+          )}
+        </dd>
+        {health && health.reasons.length > 0 && (
+          <dd className="pointer-events-auto relative text-2xs text-ink-3 xl:truncate" title={health.reasons.join('\n')}>
+            {health.reasons[0]}
+            <LinkUnderTitle />
+          </dd>
+        )}
+      </div>
     </div>
   )
 }
 
 /**
- * Always-visible annunciator strip: a segmented readout across the top, like the
+ * Always-visible annunciator strip (ARCHITECTURE.md §10.4): a segmented readout across the top, like the
  * mode annunciator on a primary flight display. The whole strip opens Telemetry & Health.
  */
 export function TelemetryStrip({ summary, telemetry, telemetryError, active }: TelemetryStripProps) {
-  const now = useNow(1000)
-  const cadence = telemetry?.schedule.cadence_hours ?? summary?.settings.cadence_hours ?? 6
-  const cron = telemetry?.schedule.cron ?? summary?.settings.cron ?? '0 */6 * * *'
-  const slot = parseCron(cron, cadence)
-  const lastRun = telemetry?.schedule.last_run_at ?? telemetry?.current?.started_at ?? null
-  const health = telemetry?.health.status ?? null
-  const stale = telemetry !== null && isStale(lastRun, now, cadence)
-  const current = telemetry?.current ?? null
-  const nextRun = nextCronRun(now, slot)
-  const maturity = telemetry?.baseline_maturity_pct ?? summary?.stats.baseline_maturity_pct ?? null
-  const reasons = telemetry?.health.reasons ?? []
-  const beaconColor = health ? HEALTH_COLOR[health] : '#7A8AA3'
+  const nowMs = useNow(CLOCK_MS)
+  const { stats } = summary
+  const prices = summary.globe.arcs // every trip with a price
+  const checkedToday = prices.filter((t) => nowMs - Date.parse(t.observed_at) < DAY_MS).length
+  // Without telemetry and after an error, the strip keeps only the cells that come from the summary.
+  const showTelemetryCells = telemetry !== null || telemetryError === null
+  const next = telemetry ? nextScrape(telemetry.schedule, telemetry.mode, nowMs) : null
+  const providers = telemetry ? Object.keys(telemetry.providers).sort() : []
+  const lookups = telemetry?.lookups ?? null
+  const searched = lookups ? `${plural(lookups.trips_checked, 'trip')} checked · ${stopReasonText(lookups.stop_reason)}` : undefined
 
   return (
-    <section aria-label="Pipeline telemetry" className="relative border-b border-line bg-panel/60 has-[>a:hover]:bg-raised/70">
+    <section aria-label="Pipeline telemetry" className="relative border-b border-line bg-panel/60 has-[a:hover]:bg-raised/70">
       <a
         href="#telemetry"
         aria-label="Open Telemetry & Health"
         aria-current={active ? 'page' : undefined}
         className="absolute inset-0 z-0 focus-visible:outline-offset-[-2px]"
       />
-      <dl className="pointer-events-none relative z-10 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-[minmax(9.5rem,auto)_repeat(7,minmax(0,1fr))_auto]">
-        <div className="col-span-2 flex min-w-0 items-center gap-2.5 px-4 py-2 sm:col-span-1">
-          <span
-            aria-hidden
-            className={cx('size-2.5 shrink-0 rounded-full', health === 'HEALTHY' && !stale && 'beacon-live')}
-            style={{ background: beaconColor, color: beaconColor, boxShadow: `0 0 10px ${beaconColor}` }}
-          />
-          <div className="min-w-0">
-            <dt className="text-2xs text-ink-3">Pipeline health</dt>
-            <dd className="flex items-center gap-1.5" title={reasons.length ? reasons.join('\n') : undefined}>
-              {health ? (
-                <span className="num inline-flex items-center gap-1 text-[0.8125rem] font-bold tracking-wide" style={{ color: beaconColor }}>
-                  <HealthIcon status={health} />
-                  {health}
+      <dl className="pointer-events-none relative z-10 grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-[minmax(10rem,auto)_repeat(6,minmax(0,auto))_auto]">
+        <HealthCell telemetry={telemetry} telemetryError={telemetryError} nowMs={nowMs} />
+        {showTelemetryCells && (
+          <>
+            <Cell label="Last scrape" sub={telemetry ? formatUtc(telemetry.schedule.last_run_at) : undefined}>
+              {telemetry ? formatRelative(telemetry.schedule.last_run_at, nowMs) : LOADING}
+            </Cell>
+            <Cell
+              label="Next scrape"
+              title={next ? (nextScrapeSentence(next) ?? undefined) : undefined}
+              sub={next && next.kind !== 'none' ? "at GitHub's next hourly trigger" : undefined}
+            >
+              {telemetry && next ? nextScrapeShort(next, telemetry.mode) : LOADING}
+            </Cell>
+            <Cell label="Searches" sub={searched} title={searched}>
+              {lookups ? `${formatInt(lookups.found)} of ${formatInt(lookups.attempted)} found a price` : LOADING}
+            </Cell>
+          </>
+        )}
+        <Cell label="Trips priced" sub={prices.length > 0 ? `${formatInt(checkedToday)} checked in the last 24 hours` : undefined}>
+          {`${formatInt(stats.trips_with_fares)} of ${formatInt(stats.trips_total)}`}
+        </Cell>
+        <Cell label="Deal scores" sub={`${formatPct(stats.baseline_maturity_pct)} of priced trips`}>
+          {plural(stats.trips_verified, 'trip')}
+        </Cell>
+        {showTelemetryCells && (
+          <Cell
+            label="Source"
+            sub={
+              telemetry && providers.length > 0 ? (
+                <span className="inline-flex gap-2">
+                  {providers.map((key) => (
+                    <ProviderStatusBadge key={key} status={telemetry.providers[key].status} />
+                  ))}
                 </span>
-              ) : (
-                <span className="text-[0.8125rem] text-ink-2">{telemetryError ? 'Telemetry unavailable' : 'Loading…'}</span>
-              )}
-              {stale && (
-                <span
-                  className="num inline-flex items-center gap-0.5 rounded-[3px] border border-caution/60 px-1 text-2xs font-bold text-caution"
-                  title={`Last run is older than 2 × the ${cadence}h cadence`}
-                >
-                  <Clock3 aria-hidden className="size-3" strokeWidth={2.25} />
-                  STALE
-                </span>
-              )}
-            </dd>
-          </div>
-        </div>
-        <Cell label="Last scrape" sub={formatUtc(lastRun)}>
-          {formatRelative(lastRun, now)}
-        </Cell>
-        <Cell label="Scrape cadence" sub={`cron ${cron} UTC`}>
-          Every {cadence}h
-        </Cell>
-        <Cell label="Next scrape in" sub={formatUtc(new Date(nextRun).toISOString())}>
-          <span aria-live="off">{formatCountdown(nextRun - now)}</span>
-        </Cell>
-        <Cell label="Avg / P95 latency" sub={current ? `${formatInt(current.latency_ms.n)} timed requests` : undefined}>
-          {current ? `${formatLatency(current.latency_ms.avg)} / ${formatLatency(current.latency_ms.p95)}` : '—'}
-        </Cell>
-        <Cell label="Scrape success" sub={current ? `${formatInt(current.requests.ok)} of ${formatInt(current.requests.total)} requests` : undefined}>
-          {current ? formatPct(current.success_pct) : '—'}
-        </Cell>
-        <Cell label="Active routes tracked" sub={summary ? `${formatInt(summary.stats.routes_with_fares)} with fares` : undefined}>
-          {summary ? formatInt(summary.stats.routes_total) : '—'}
-        </Cell>
-        <Cell label="Baseline maturity" sub={summary ? `${formatInt(summary.stats.routes_verified)} routes verified` : undefined}>
-          {maturity !== null ? formatPct(maturity) : '—'}
-        </Cell>
-        <div className="col-span-2 hidden items-center gap-1 border-line px-4 text-2xs text-ink-2 sm:col-span-4 lg:col-span-1 lg:flex lg:border-l">
-          Telemetry & Health
+              ) : undefined
+            }
+          >
+            <span className="font-sans">{telemetry ? providers.map(providerName).join(' · ') || NOT_AVAILABLE : LOADING}</span>
+          </Cell>
+        )}
+        <div className="hidden items-center gap-1 border-line px-4 text-2xs text-ink-2 xl:col-[-2/-1] xl:flex xl:border-l">
+          Telemetry &amp; Health
           <ChevronRight aria-hidden className="size-3.5" />
         </div>
       </dl>

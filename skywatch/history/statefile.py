@@ -1,6 +1,6 @@
 """Git-safe state files with the demo-pollution guards (ARCHITECTURE.md §6.1, §6.2, §11).
 
-Every state file is deterministic JSON carrying ``schema_version``, ``mode`` and ``updated_at``.
+Every state file written here is deterministic JSON carrying ``schema_version``, ``mode`` and ``updated_at``.
 
 Guards:
 * A run only loads state files whose ``mode`` equals the run's mode. In particular a **live** run
@@ -23,7 +23,7 @@ from ..models import BundleMode
 from ..paths import DATA_DIR, DEMO_DATA_DIR, is_live_data_dir
 from ..timeutil import iso_utc
 
-STATE_SCHEMA_VERSION = 1
+STATE_SCHEMA_VERSION = 2
 _ENVELOPE_KEYS = ("schema_version", "mode", "updated_at")
 
 
@@ -56,15 +56,15 @@ def load_state_doc(path: Path | str, *, mode: BundleMode) -> dict[str, Any] | No
     """Load a state document, or None when the file does not exist.
 
     Raises ``StateModeError`` when the file's ``mode`` differs from ``mode`` and
-    ``StateFileError`` when it is not a schema-version-1 JSON object.
+    ``StateFileError`` when it is not a JSON object or its ``schema_version`` is not ``STATE_SCHEMA_VERSION``.
     """
     p = Path(path)
+    if not p.exists():
+        return None
     try:
         doc = read_json(p)
     except ValueError as exc:  # json.JSONDecodeError is a ValueError
         raise StateFileError(f"{p} is not valid JSON: {exc}") from exc
-    if doc is None:
-        return None
     if not isinstance(doc, dict):
         raise StateFileError(f"{p} must contain a JSON object")
     file_mode = doc.get("mode")

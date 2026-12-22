@@ -6,7 +6,7 @@ __pycache__/
 *.egg-info/
 
 # --- Node / web ---
-node_modules/
+node_modules
 web/dist/
 web/.test-data/
 web/.vite/
@@ -22,6 +22,8 @@ web/coverage/
 data/demo/
 data/cache/
 data/tmp/
+# what a process leaves that is killed while it writes a state file
+data/**/.*.tmp
 
 # --- OS / editors ---
 .DS_Store

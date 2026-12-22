@@ -1,7 +1,8 @@
-"""Alert candidate selection (ARCHITECTURE.md §8): VERIFIED, strict 3-5 nights, fresh, drop >= threshold."""
+"""Alert candidates and new deals (ARCHITECTURE.md §8): the candidate rule, their order and the cooldown filter."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -9,65 +10,122 @@ import pytest
 from skywatch.alerts.ledger import AlertLedger, LedgerEntry
 from skywatch.alerts.select import filter_new_deals, is_alert_candidate, select_candidates
 from skywatch.timeutil import iso_utc
-from tests.fixtures.engine.factory import NOW, make_scored, make_settings
+from tests.fixtures.core import NOW, make_settings
+from tests.fixtures.engine.factory import make_scored
 
 SETTINGS = make_settings()
+REK = "REK:long_weekend"
+LIM = "LIM:break_8@spring-2027"
+NCE = "NCE:break_8@spring-2027"
+TYO = "TYO:break_11@postgrad-2027"
 
 
-@pytest.mark.parametrize(("price", "expected"), [(800, True), (700, True), (801, False), (1000, False)])
-def test_threshold_is_twenty_percent(price, expected):
-    # median 1000: 800 -> 20.0 (alerts), 801 -> 19.9 (does not)
-    assert is_alert_candidate(make_scored("JFK-BCN", price), SETTINGS) is expected
-
-
-def test_warming_up_routes_never_alert():
-    route = make_scored("JFK-BCN", 300, status="WARMING_UP", sample_days=6)
-    route.drop_pct = 70.0  # even if something set a drop, warming routes are excluded
-    assert not is_alert_candidate(route, SETTINGS)
-
-
-def test_carried_forward_fares_do_not_alert():
-    assert not is_alert_candidate(make_scored("JFK-BCN", 500, fresh=False), SETTINGS)
-
-
-def test_flex_only_alerts_when_enabled():
-    flex = make_scored("JFK-BCN", 500, nights=7)
-    assert flex.fare.window == "flex"
-    assert not is_alert_candidate(flex, SETTINGS)
-    assert is_alert_candidate(flex, make_settings({"alerts": {"include_flex": True}}))
-
-
-def test_strict_window_must_be_a_valid_3_to_5_night_round_trip():
-    bad = make_scored("JFK-BCN", 500, nights=6, window="strict")  # mislabeled window
-    assert not is_alert_candidate(bad, SETTINGS)
-    for nights in (3, 4, 5):
-        assert is_alert_candidate(make_scored("JFK-BCN", 500, nights=nights), SETTINGS)
-
-
-def test_configurable_threshold():
-    route = make_scored("JFK-BCN", 900)  # 10 % drop
-    assert not is_alert_candidate(route, SETTINGS)
-    assert is_alert_candidate(route, make_settings({"alerts": {"min_drop_pct": 10}}))
-
-
-def test_candidates_sorted_by_drop_desc_then_price_then_key():
-    routes = [
-        make_scored("JFK-BCN", 700),  # 30 %
-        make_scored("EWR-BCN", 600),  # 40 %
-        make_scored("PHL-MAD", 700),  # 30 %
-        make_scored("IAD-MAD", 950),  # not a candidate
-        make_scored("BWI-MAD", 350, median=500.0),  # 30 %, cheaper
-    ]
-    assert [r.key for r in select_candidates(routes, SETTINGS)] == ["EWR-BCN", "BWI-MAD", "JFK-BCN", "PHL-MAD"]
-
-
-def test_filter_new_deals_applies_the_ledger():
-    deal = make_scored("JFK-BCN", 700)
-    sent = LedgerEntry(
-        route="JFK-BCN", depart_date=deal.fare.depart_date, return_date=deal.fare.return_date, price_usd=700,
-        median=1000.0, drop_pct=30.0, sent_at=iso_utc(NOW - timedelta(hours=6)), channels=("telegram",),
+def sent(
+    key: str, price: int, *, hours_ago: float = 1.0, depart: str = "2027-06-03", ret: str = "2027-06-06"
+) -> LedgerEntry:
+    return LedgerEntry(
+        trip=key,
+        depart_date=depart,
+        return_date=ret,
+        price_usd=price,
+        median=458.0,
+        drop_pct=26.2,
+        sent_at=iso_utc(NOW - timedelta(hours=hours_ago)),
+        channels=("telegram",),
     )
-    other = make_scored("EWR-BCN", 600)
-    assert filter_new_deals([other, deal], AlertLedger([sent]), SETTINGS.alerts, now=NOW) == [other]
-    cheaper = make_scored("JFK-BCN", 665)  # exactly 5 % below 700
-    assert filter_new_deals([cheaper], AlertLedger([sent]), SETTINGS.alerts, now=NOW) == [cheaper]
+
+
+# ---- the candidate rule -----------------------------------------------------------------------------------------
+
+
+def test_a_fresh_verified_fare_far_below_its_usual_price_is_a_candidate():
+    trip = make_scored()  # 338 against a usual price of 458.0
+    assert (trip.status, trip.fresh, trip.drop_pct, trip.tier) == ("VERIFIED", True, 26.2, "GREAT_DEAL")
+    assert is_alert_candidate(trip, SETTINGS)
+
+
+@pytest.mark.parametrize(
+    ("price", "drop", "expected"),
+    [
+        (1400, 30.0, True),
+        (1600, 20.0, True),
+        (1601, 20.0, True),  # 19.95: the rounded drop counts
+        (1602, 19.9, False),
+        (2000, 0.0, False),
+        (2600, -30.0, False),
+    ],
+)
+def test_the_drop_must_reach_twenty_percent(price, drop, expected):
+    trip = make_scored(REK, price, median=2000.0)
+    assert trip.drop_pct == drop
+    assert is_alert_candidate(trip, SETTINGS) is expected
+
+
+def test_the_threshold_follows_min_drop_pct():
+    thirty = make_settings({"alerts": {"min_drop_pct": 30}})
+    assert not is_alert_candidate(make_scored(), thirty)  # 26.2
+    assert is_alert_candidate(make_scored(REK, 700, median=1000.0), thirty)  # 30.0
+
+
+def test_only_verified_trips_alert():
+    deal = make_scored(REK, 200)  # drop 56.3
+    assert is_alert_candidate(deal, SETTINGS)
+    assert not is_alert_candidate(replace(deal, status="WARMING_UP"), SETTINGS)
+    warming = make_scored(REK, 200, sample_days=2)
+    assert (warming.status, warming.drop_pct) == ("WARMING_UP", None)
+    assert not is_alert_candidate(warming, SETTINGS)
+    assert not is_alert_candidate(make_scored(REK, None), SETTINGS)  # NO_DATA, no fare
+
+
+def test_a_fare_from_an_earlier_run_does_not_alert():
+    stale = make_scored(REK, 200, fresh=False)
+    assert (stale.status, stale.fresh, stale.drop_pct) == ("VERIFIED", False, 56.3)
+    assert not is_alert_candidate(stale, SETTINGS)
+
+
+@pytest.mark.parametrize("key", [REK, LIM, TYO])
+def test_all_three_trip_types_alert(key):
+    assert is_alert_candidate(make_scored(key, 600, median=1000.0), SETTINGS)
+
+
+def test_candidates_are_sorted_by_drop_then_price_then_trip_key():
+    rek = make_scored(REK, 300, median=600.0)  # 50.0
+    lim = make_scored(LIM, 400, median=800.0)  # 50.0, dearer
+    nce = make_scored(NCE, 300, median=600.0)  # 50.0, same price as REK, smaller key
+    tyo = make_scored(TYO, 900, median=1500.0)  # 40.0
+    below = make_scored("REK:break_11@postgrad-2027", 810, median=1000.0)  # 19.0
+    warming = make_scored("FUN:break_11@spring-2027", 100, sample_days=1)
+    picked = select_candidates([tyo, below, lim, rek, warming, nce], SETTINGS)
+    assert [trip.key for trip in picked] == [NCE, REK, LIM, TYO]
+
+
+def test_no_candidates():
+    assert select_candidates([], SETTINGS) == []
+    assert select_candidates([make_scored(REK, 450)], SETTINGS) == []  # drop 1.7
+
+
+# ---- new deals --------------------------------------------------------------------------------------------------
+
+
+def test_the_ledger_holds_back_a_trip_alerted_within_the_cooldown_and_keeps_the_order():
+    nce = make_scored(NCE, 560, median=800.0)  # 30.0
+    rek = make_scored()
+    lim = make_scored(LIM, 400, median=800.0)  # 50.0
+    ledger = AlertLedger([sent(REK, 338)])
+    new = filter_new_deals([nce, rek, lim], ledger, SETTINGS.alerts, now=NOW)
+    assert [trip.key for trip in new] == [NCE, LIM]
+    assert filter_new_deals([lim, nce], ledger, SETTINGS.alerts, now=NOW) == [lim, nce]
+
+
+def test_the_ledger_reads_the_key_dates_and_price_of_the_fare():
+    rek = make_scored()  # 2027-06-03 to 2027-06-06 at 338
+    other_dates = AlertLedger([sent(REK, 338, depart="2027-06-10", ret="2027-06-13")])
+    by_dates = make_settings({"alerts": {"cooldown_scope": "route_dates"}}).alerts
+    assert filter_new_deals([rek], other_dates, by_dates, now=NOW) == [rek]
+    assert filter_new_deals([rek], other_dates, SETTINGS.alerts, now=NOW) == []
+    rearmed = AlertLedger([sent(REK, 356)])  # 356 * 0.95 = 338.2
+    assert filter_new_deals([rek], rearmed, SETTINGS.alerts, now=NOW) == [rek]
+
+
+def test_a_trip_without_a_fare_is_never_a_new_deal():
+    assert filter_new_deals([make_scored(REK, None)], AlertLedger(), SETTINGS.alerts, now=NOW) == []

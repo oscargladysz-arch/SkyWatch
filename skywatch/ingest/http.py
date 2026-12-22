@@ -1,324 +1,159 @@
-"""Async HTTP plumbing shared by the providers (ARCHITECTURE.md §5.1, §5.6).
+"""The HTTP client of one run (ARCHITECTURE.md §5.9).
 
-* Concurrency: an ``asyncio.Semaphore`` around each attempt (released during backoff sleeps).
-* Pacing: ``RateLimiter`` spaces request starts at ``60 / rpm`` seconds and halves its rate after
-  every HTTP 429 (floor 10 rpm) for the rest of the run.
-* Retries: 429, 5xx, timeouts and network errors are retried up to ``max_retries`` times with
-  ``min(backoff_max, base * 2**retry) + jitter(0-250 ms)``; ``Retry-After`` (or Travelpayouts'
-  ``X-Rate-Limit-Reset``) is honoured, capped at ``RETRY_AFTER_CAP_SECONDS``.
-* 401/403: the client stops (``stopped``/``stop_reason = "auth"``); later calls are skipped without
-  touching the network. Other 4xx are not retried.
-* A circuit breaker opens after ``BREAKER_THRESHOLD`` consecutive failed requests, so an outage
-  cannot burn the whole run on timeouts.
-* Every logical request is recorded once in telemetry, with ``latency_ms`` = time spent in HTTP
-  exchanges (sleeps excluded), ``attempts`` and ``http_429``.
-
-``sleep`` and ``clock`` are injected (tests never sleep); inject both together.
-Error strings never contain URLs or secrets (SerpApi carries its key in the query string).
+The only module of ingestion that imports httpx. One HttpClient owns one httpx.Client and its in-memory
+cookie jar. It sends one JSON POST at a time, with no retries and no back-off, and it never raises for a
+transport failure: such a request ends in an HttpResult without a status and with a scrubbed error text.
+A blocking status or a redirect ends the request at its headers, whatever happens to the body.
 """
 
 from __future__ import annotations
 
-import asyncio
-import email.utils
-import math
-import random
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import Any, Protocol
 
 import httpx
 
-RETRY_AFTER_CAP_SECONDS = 60.0
-JITTER_MAX_SECONDS = 0.25
-FLOOR_RPM = 10.0
-BREAKER_THRESHOLD = 12
+BLOCK_STATUSES = frozenset({401, 403, 429})
+JSON_HEADERS = {"accept": "application/json, text/event-stream", "content-type": "application/json"}
+SESSION_HEADER = "mcp-session-id"
+SCRUB_CHARS = 2000  # a server can answer with a whole page of error text
 
-Sleep = Callable[[float], Awaitable[None]]
-Clock = Callable[[], float]
-Validator = Callable[[Any], str | None]
-
-
-class RequestRecorder(Protocol):
-    """The slice of ``TelemetryRecorder`` the HTTP layer needs."""
-
-    def record_request(
-        self,
-        *,
-        provider: str,
-        endpoint: str,
-        origin: str | None,
-        status_code: int | None,
-        latency_ms: float,
-        ok: bool,
-        attempts: int = 1,
-        http_429: int = 0,
-        error: str | None = None,
-    ) -> None: ...
+_URL = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://|\b[Ww]{3}\.)[^\s'\"<>]*")
+_QUERY = re.compile(r"\?[^\s'\"<>]*")
 
 
-@dataclass(slots=True)
-class FetchResult:
-    """Outcome of one logical request (after retries)."""
+@dataclass(frozen=True, slots=True)
+class HttpResult:
+    """The end of one request: a response, or no response and an error text."""
 
-    ok: bool
-    payload: Any = None
-    status_code: int | None = None
-    error: str | None = None
-    attempts: int = 0
-    http_429: int = 0
-    latency_ms: float = 0.0
-    skipped: bool = False  # not sent: provider stopped (auth) or circuit open
+    status: int | None  # None: no complete response (timeout, answer deadline, connection or other transport error)
+    text: str  # body as UTF-8 with replacement; "" without a complete response, and for 401, 403, 429 and 3xx
+    location: str | None  # Location of a 3xx without its query string, else None
+    latency_ms: int  # from sending to the end of the body (to the headers for 401, 403, 429 and 3xx) or to the failure
+    error: str | None  # exception name and scrubbed message; None when a response arrived
+    session_id: str | None = None  # the session header of a complete response
 
 
-class RateLimiter:
-    """Request pacing (token bucket with burst 1): at most ``rpm`` starts per minute."""
+class _EndsAtHeaders(Exception):
+    """Raised by the response hook for an answer whose headers say everything: a blocking status or a redirect."""
 
-    def __init__(self, rpm: float, *, clock: Clock, sleep: Sleep, floor_rpm: float = FLOOR_RPM) -> None:
-        self._floor = float(floor_rpm)
-        self._rpm = max(self._floor, float(rpm))
-        self._clock = clock
-        self._sleep = sleep
-        self._next: float | None = None
-        self._lock = asyncio.Lock()
-        self.halvings = 0
-
-    @property
-    def rpm(self) -> float:
-        return self._rpm
-
-    @property
-    def interval(self) -> float:
-        return 60.0 / self._rpm
-
-    def halve(self) -> None:
-        self._rpm = max(self._floor, self._rpm / 2.0)
-        self.halvings += 1
-
-    async def acquire(self) -> None:
-        async with self._lock:
-            now = self._clock()
-            if self._next is not None and self._next > now:
-                await self._sleep(self._next - now)
-                now = max(self._clock(), self._next)
-            self._next = now + self.interval
+    def __init__(self, status: int, location: str | None) -> None:
+        super().__init__(status)
+        self.status = status
+        self.location = location
 
 
-def parse_retry_after(headers: httpx.Headers, *, now: datetime | None = None) -> float | None:
-    """Seconds to wait from ``Retry-After`` (delta-seconds or HTTP-date) or ``X-Rate-Limit-Reset``."""
-    for name in ("Retry-After", "X-Rate-Limit-Reset"):
-        raw = headers.get(name)
-        if not raw:
-            continue
-        raw = raw.strip()
-        try:
-            return max(0.0, float(raw))
-        except ValueError:
-            pass
-        try:
-            when = email.utils.parsedate_to_datetime(raw)
-        except (TypeError, ValueError):
-            continue
-        if when is None:
-            continue
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=UTC)
-        return max(0.0, (when - (now or datetime.now(UTC))).total_seconds())
-    return None
-
-
-_SECRET_PARAM = re.compile(r"(?i)(api_key|token|access_token)=[^&\s]+")
-
-
-def scrub(text: str, secrets: Sequence[str] = ()) -> str:
-    """Remove secret values and ``key=...`` query fragments from an error string."""
-    out = _SECRET_PARAM.sub(r"\1=***", text)
-    for s in secrets:
-        if s:
-            out = out.replace(s, "***")
-    return out
-
-
-class ProviderClient:
-    """One provider's HTTP access: pacing, concurrency, retries, auth stop, telemetry."""
+class HttpClient:
+    """The HTTP client of one run: one httpx.Client that starts empty and is closed with the run."""
 
     def __init__(
         self,
         *,
-        provider: str,
-        client: httpx.AsyncClient,
-        telemetry: RequestRecorder | None,
-        limiter: RateLimiter,
-        concurrency: int,
-        max_retries: int,
-        backoff_base: float,
-        backoff_max: float,
-        sleep: Sleep,
-        clock: Clock,
-        rng: random.Random | None = None,
-        secrets: Sequence[str] = (),
-        breaker_threshold: int = BREAKER_THRESHOLD,
+        base_url: str,
+        user_agent: str,
+        timeout_seconds: float,
+        transport: httpx.BaseTransport | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self.provider = provider
-        self._client = client
-        self._telemetry = telemetry
-        self.limiter = limiter
-        self._sem = asyncio.Semaphore(max(1, int(concurrency)))
-        self._max_retries = max(0, int(max_retries))
-        self._base = float(backoff_base)
-        self._max = float(backoff_max)
-        self._sleep = sleep
+        self._url = base_url
+        self._timeout_seconds = timeout_seconds
         self._clock = clock
-        self._rng = rng or random.Random(0)
-        self._secrets = tuple(s for s in secrets if s)
-        self._breaker_threshold = max(1, int(breaker_threshold))
-        self._consecutive_failures = 0
-        self.stopped = False
-        self.stop_reason: str | None = None
-        self.requests = 0  # logical requests sent
-        self.failures = 0
-        self.sleeps: list[float] = []  # backoff delays (introspection for tests/logging)
-
-    @property
-    def circuit_open(self) -> bool:
-        return self._consecutive_failures >= self._breaker_threshold
-
-    def _backoff(self, retry_index: int, retry_after: float | None) -> float:
-        if retry_after is not None:
-            base = min(retry_after, RETRY_AFTER_CAP_SECONDS)
-        else:
-            base = min(self._max, self._base * math.pow(2, retry_index))
-        return base + self._rng.uniform(0.0, JITTER_MAX_SECONDS)
-
-    def _finish(
-        self,
-        *,
-        endpoint: str,
-        origin: str | None,
-        ok: bool,
-        payload: Any,
-        status: int | None,
-        error: str | None,
-        attempts: int,
-        http_429: int,
-        latency_ms: float,
-    ) -> FetchResult:
-        self.requests += 1
-        if ok:
-            self._consecutive_failures = 0
-        else:
-            self.failures += 1
-            self._consecutive_failures += 1
-        error = scrub(error, self._secrets) if error else None
-        if self._telemetry is not None:
-            self._telemetry.record_request(
-                provider=self.provider,
-                endpoint=endpoint,
-                origin=origin,
-                status_code=status,
-                latency_ms=latency_ms,
-                ok=ok,
-                attempts=attempts,
-                http_429=http_429,
-                error=error,
-            )
-        return FetchResult(
-            ok=ok,
-            payload=payload if ok else None,
-            status_code=status,
-            error=error,
-            attempts=attempts,
-            http_429=http_429,
-            latency_ms=latency_ms,
+        self._client = httpx.Client(
+            headers={"user-agent": user_agent, **JSON_HEADERS},
+            timeout=timeout_seconds,
+            follow_redirects=False,
+            trust_env=False,
+            transport=transport,
+            event_hooks={"response": [_end_at_headers]},
         )
 
-    async def get_json(
-        self,
-        url: str,
-        params: Mapping[str, str],
-        *,
-        endpoint: str,
-        origin: str | None,
-        validate: Validator | None = None,
-    ) -> FetchResult:
-        """GET ``url`` and parse JSON; ``validate(payload)`` may return an error string (no retry)."""
-        if self.stopped:
-            return FetchResult(ok=False, error=self.stop_reason, skipped=True)
-        if self.circuit_open:
-            return FetchResult(ok=False, error="circuit open", skipped=True)
+    def post_json(self, body: str, headers: Mapping[str, str] | None = None) -> HttpResult:
+        """Sends one JSON POST to the base URL and reads the whole answer, or abandons it at the answer deadline.
 
-        attempts = 0
-        http_429 = 0
-        latency_ms = 0.0
-        status: int | None = None
-        error: str | None = None
-        while True:
-            attempts += 1
-            await self.limiter.acquire()
-            if self.stopped:  # another request hit 401/403 while this one waited: send nothing more
-                if attempts == 1:
-                    return FetchResult(ok=False, error=self.stop_reason, skipped=True)
-                return self._finish(
-                    endpoint=endpoint, origin=origin, ok=False, payload=None, status=status,
-                    error=f"{error}; provider stopped (auth)", attempts=attempts - 1, http_429=http_429,
-                    latency_ms=latency_ms,
-                )
-            async with self._sem:
-                t0 = self._clock()
-                response: httpx.Response | None = None
-                failure: Exception | None = None
-                try:
-                    response = await self._client.get(url, params=dict(params))
-                except httpx.TimeoutException as exc:
-                    failure = exc
-                except httpx.TransportError as exc:
-                    failure = exc
-                latency_ms += max(0.0, (self._clock() - t0) * 1000.0)
+        A blocking status and a redirect count from their headers on, so a body that stalls, breaks off or does
+        not decode cannot hide them. For any other answer a timeout, the deadline and every other httpx.HTTPError
+        end in a result without a status. Any other exception is a bug and propagates.
+        """
+        start = self._clock()
+        try:
+            with self._client.stream("POST", self._url, content=body, headers=dict(headers or {})) as response:
+                content = self._read_body(response, start)
+        except _EndsAtHeaders as end:
+            return HttpResult(end.status, "", end.location, _elapsed_ms(start, self._clock()), None)
+        except httpx.HTTPError as exc:
+            name, message = type(exc).__name__, scrub(str(exc))
+            return _failed(_elapsed_ms(start, self._clock()), f"{name}: {message}" if message else name)
+        latency_ms = _elapsed_ms(start, self._clock())
+        if content is None:
+            return _failed(latency_ms, f"DeadlineExceeded: answer not complete after {self._timeout_seconds:g} s")
+        return HttpResult(
+            status=response.status_code,
+            text=content.decode("utf-8", errors="replace"),
+            location=None,
+            latency_ms=latency_ms,
+            error=None,
+            session_id=response.headers.get(SESSION_HEADER),
+        )
 
-            retry_after: float | None = None
-            if response is None:
-                status = None
-                error = f"network error ({type(failure).__name__})"
-                retryable = True
-            else:
-                status = response.status_code
-                if status in (401, 403):
-                    self.stopped = True
-                    self.stop_reason = "auth"
-                    return self._finish(
-                        endpoint=endpoint, origin=origin, ok=False, payload=None, status=status,
-                        error=f"auth (HTTP {status})", attempts=attempts, http_429=http_429, latency_ms=latency_ms,
-                    )
-                if status == 429:
-                    http_429 += 1
-                    self.limiter.halve()
-                    retry_after = parse_retry_after(response.headers)
-                    error, retryable = "HTTP 429", True
-                elif status >= 500:
-                    error, retryable = f"HTTP {status}", True
-                elif status >= 400:
-                    error, retryable = f"HTTP {status}", False
-                else:
-                    try:
-                        payload = response.json()
-                    except ValueError:
-                        error, retryable = "invalid JSON", False
-                    else:
-                        problem = validate(payload) if validate else None
-                        if problem is None:
-                            return self._finish(
-                                endpoint=endpoint, origin=origin, ok=True, payload=payload, status=status,
-                                error=None, attempts=attempts, http_429=http_429, latency_ms=latency_ms,
-                            )
-                        error, retryable = problem, False
+    def _read_body(self, response: httpx.Response, start: float) -> bytes | None:
+        """The decoded body, or None when it is not complete timeout_seconds after sending."""
+        # The deadline is checked on each chunk as it arrives, before content decoding, because a compressed
+        # body can arrive in several chunks before its decoder gives out a first byte. A transport that builds
+        # its responses from bytes, such as a mock transport, hands over a body that httpx has already read
+        # and decoded; that body is one chunk.
+        read_raw = not response.is_stream_consumed
+        data = bytearray()
+        for chunk in response.iter_raw() if read_raw else response.iter_bytes():
+            data += chunk
+            if self._is_late(start):
+                return None
+        if self._is_late(start):  # the end of a body can arrive long after its last chunk
+            return None
+        if read_raw:
+            # httpx undoes the content encoding (gzip, deflate) of the complete body.
+            return httpx.Response(response.status_code, headers=response.headers, content=bytes(data)).content
+        return bytes(data)
 
-            if not retryable or attempts > self._max_retries:
-                return self._finish(
-                    endpoint=endpoint, origin=origin, ok=False, payload=None, status=status,
-                    error=error, attempts=attempts, http_429=http_429, latency_ms=latency_ms,
-                )
-            delay = self._backoff(attempts - 1, retry_after)
-            self.sleeps.append(delay)
-            await self._sleep(delay)
+    def _is_late(self, start: float) -> bool:
+        return self._clock() - start >= self._timeout_seconds
+
+    def close(self) -> None:
+        """Closes the httpx.Client: its connections end and its cookies are gone."""
+        self._client.close()
+
+    def __enter__(self) -> HttpClient:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+def scrub(text: str) -> str:
+    """An error text as it can be logged and stored: its first SCRUB_CHARS characters on one line, without URLs, query
+    strings and what UTF-8 cannot encode."""
+    text = text[:SCRUB_CHARS].encode("utf-8", errors="ignore").decode("utf-8")
+    return " ".join(_QUERY.sub("", _URL.sub("", text)).split())
+
+
+def _failed(latency_ms: int, error: str) -> HttpResult:
+    return HttpResult(status=None, text="", location=None, latency_ms=latency_ms, error=error)
+
+
+def _elapsed_ms(start: float, end: float) -> int:
+    return round((end - start) * 1000)
+
+
+def _end_at_headers(response: httpx.Response) -> None:
+    """The response hook of the client. It raises for 401, 403, 429 and every 3xx, with the Location of a 3xx.
+
+    httpx calls it before it builds the target of a redirect, which fails for a Location that is no valid URL,
+    and closes the response when it raises.
+    """
+    status = response.status_code
+    if 300 <= status < 400:
+        location = response.headers.get("location")
+        raise _EndsAtHeaders(status, None if location is None else location.partition("?")[0])
+    if status in BLOCK_STATUSES:
+        raise _EndsAtHeaders(status, None)

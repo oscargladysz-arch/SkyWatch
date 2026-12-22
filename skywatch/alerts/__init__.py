@@ -1,8 +1,7 @@
-"""Deal alerting: candidate selection, dedup ledger, rendering and delivery (ARCHITECTURE.md §8).
+"""Deal alerts: candidates, the cooldown ledger, the texts and their delivery (ARCHITECTURE.md §8).
 
-``ChannelNotifier`` is the default ``engine.Notifier``: Telegram cards (+ digest) and one email
-digest per run, configured purely from ``Secrets``. Missing secrets are logged and reported as
-``not_configured``; delivery problems are reported as ``error``. It never raises.
+``ChannelNotifier`` is the default ``engine.Notifier``: Telegram cards with a digest, and one email digest per run,
+configured from ``Secrets`` alone.
 """
 
 from __future__ import annotations
@@ -16,40 +15,28 @@ import httpx
 
 from ..catalog import Catalog
 from ..config import Secrets, Settings
-from .email import EmailResult, SmtpFactory, send_email
-from .ledger import AlertLedger, LedgerEntry, entries_for_deals, load_ledger, save_ledger
+from ..models import ChannelStatus
+from .email import SmtpFactory, send_email
 from .render import DealView, build_deal_view, render_email, telegram_messages
-from .select import filter_new_deals, is_alert_candidate, select_candidates
-from .telegram import TelegramResult, TelegramSender
+from .telegram import TelegramSender
 
 if TYPE_CHECKING:
-    from ..engine import ScoredRoute
+    from ..engine import ScoredTrip
 
 log = logging.getLogger(__name__)
 
-__all__ = [
-    "AlertLedger",
-    "ChannelNotifier",
-    "DealView",
-    "LedgerEntry",
-    "build_deal_view",
-    "build_notifier",
-    "entries_for_deals",
-    "filter_new_deals",
-    "is_alert_candidate",
-    "load_ledger",
-    "save_ledger",
-    "select_candidates",
-]
+__all__ = ["ChannelNotifier", "build_notifier"]
 
 
 class ChannelNotifier:
-    """Default notifier: Telegram + email, built from ``Secrets``.
+    """The default notifier: Telegram and email, built from ``Secrets``.
 
-    ``dispatch(deals, context)`` returns ``{"telegram": status, "email": status}`` with statuses
-    ``sent | skipped | not_configured | error``. ``context`` keys used: ``now`` (datetime),
-    ``mode``, ``dashboard_url``, ``health`` (``TelemetryRecorder.interim()`` or None), ``coverage``
-    and ``baseline_maturity_pct``; all are optional.
+    ``dispatch(deals, context)`` sends the new deals of one run and returns ``{"telegram": status, "email":
+    status}``; it never raises. A channel without its secrets is ``not_configured`` (and logged), a channel without
+    a deal it can render is ``skipped``, and a channel that delivered nothing is ``error``. The context is the one of
+    §8: ``now``, ``run_day``, ``mode``, ``dashboard_url``, ``health`` (the recorder's interim view or None),
+    ``coverage``, ``baseline_maturity_pct`` and ``candidates_total``. The texts use all of them except ``run_day``
+    and ``candidates_total``. Without ``dashboard_url`` in the context the settings give it.
     """
 
     def __init__(
@@ -68,21 +55,22 @@ class ChannelNotifier:
         self._transport = transport
         self._sleep = sleep
         self._smtp_factory = smtp_factory
-        self.last_results: dict[str, TelegramResult | EmailResult] = {}
 
-    def _views(self, deals: Sequence[ScoredRoute], dashboard_url: str | None) -> list[DealView]:
+    def _views(self, deals: Sequence[ScoredTrip], dashboard_url: str | None) -> list[DealView]:
         views: list[DealView] = []
         for deal in deals:
             try:
-                views.append(build_deal_view(deal, self.catalog, dashboard_url))
-            except (KeyError, ValueError):
-                log.exception("alerts: cannot render %s; skipping it", getattr(deal, "key", "?"))
+                views.append(build_deal_view(deal, self.catalog, self.settings, dashboard_url))
+            except Exception:  # a deal that cannot be rendered must not stop the others
+                log.exception("alerts: cannot render %s; it is left out", deal.key)
         return views
 
-    def _telegram(self, views: Sequence[DealView], dashboard_url: str | None) -> str:
+    def _telegram(self, views: Sequence[DealView], dashboard_url: str | None) -> ChannelStatus:
         if not self.secrets.has_telegram:
-            log.info("alerts: Telegram not configured (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing)")
+            log.info("alerts: Telegram is not configured (TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is missing)")
             return "not_configured"
+        if not views:
+            return "skipped"
         messages = telegram_messages(
             views, max_cards=self.settings.alerts.telegram_max_cards, dashboard_url=dashboard_url
         )
@@ -93,42 +81,42 @@ class ChannelNotifier:
             sleep=self._sleep,
         )
         result = sender.send(messages)
-        self.last_results["telegram"] = result
         log.info("alerts: Telegram %s (%d sent, %d failed)", result.status, result.sent, result.failed)
-        return result.status
+        return "sent" if result.status == "sent" else "error"
 
-    def _email(self, views: Sequence[DealView], context: dict[str, Any]) -> str:
+    def _email(self, views: Sequence[DealView], context: dict[str, Any]) -> ChannelStatus:
         if not self.secrets.has_email:
-            log.info("alerts: email not configured (RESEND_API_KEY or SMTP_* + ALERT_EMAIL_TO missing)")
+            log.info(
+                "alerts: email is not configured (it needs ALERT_EMAIL_TO and either RESEND_API_KEY "
+                "or SMTP_HOST, SMTP_USER and SMTP_PASS)"
+            )
             return "not_configured"
+        if not views:
+            return "skipped"
         content = render_email(views, context, min_drop_pct=self.settings.alerts.min_drop_pct)
         result = send_email(
             content, self.secrets, transport=self._transport, sleep=self._sleep, smtp_factory=self._smtp_factory
         )
-        self.last_results["email"] = result
         if result.status == "sent":
             log.info("alerts: email sent via %s", result.provider)
-        else:
-            log.warning("alerts: email %s (%s)", result.status, result.error)
-        return result.status
+            return "sent"
+        log.warning("alerts: email %s (%s)", result.status, result.error)
+        return "not_configured" if result.status == "not_configured" else "error"
 
     @staticmethod
-    def _guarded(channel: str, send: Callable[..., str], *args: Any) -> str:
+    def _guarded(channel: str, send: Callable[..., ChannelStatus], *args: Any) -> ChannelStatus:
         try:
             return send(*args)
-        except Exception:  # defensive: a channel must never take the run down
-            log.exception("alerts: %s channel crashed", channel)
+        except Exception:  # a channel must never take the run down
+            log.exception("alerts: the %s channel crashed", channel)
             return "error"
 
-    def dispatch(self, deals: list[ScoredRoute], context: dict[str, Any]) -> dict[str, str]:
+    def dispatch(self, deals: list[ScoredTrip], context: dict[str, Any]) -> dict[str, ChannelStatus]:
         dashboard_url = context.get("dashboard_url", self.settings.dashboard_url)
         views = self._views(deals, dashboard_url)
-        if not views:
-            return {"telegram": "skipped", "email": "skipped"}
-        ctx = {**context, "dashboard_url": dashboard_url}
         return {
             "telegram": self._guarded("telegram", self._telegram, views, dashboard_url),
-            "email": self._guarded("email", self._email, views, ctx),
+            "email": self._guarded("email", self._email, views, {**context, "dashboard_url": dashboard_url}),
         }
 
 
@@ -141,5 +129,5 @@ def build_notifier(
     sleep: Callable[[float], None] = time.sleep,
     smtp_factory: SmtpFactory | None = None,
 ) -> ChannelNotifier:
-    """The default ``Notifier`` used by ``engine.process_run`` when none is injected."""
+    """The notifier that ``engine.process_run`` uses when none is injected."""
     return ChannelNotifier(settings, secrets, catalog, transport=transport, sleep=sleep, smtp_factory=smtp_factory)

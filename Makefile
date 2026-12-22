@@ -14,13 +14,13 @@ venv: ## Create .venv and install Python dependencies (incl. test tools)
 test: ## Run the offline pytest suite
 	$(PY) -m pytest
 
-seed: ## Generate demo data into web/public/data (no network, never touches live data/)
+seed: ## Replay demo runs against the in-process fake source (state in data/demo/seed/, bundles in web/public/data/, no network)
 	$(PY) -m skywatch.run --seed-demo
 
-mock: ## Run the whole pipeline against the in-process fake API (state in data/demo/mock/)
+mock: ## Run the pipeline once against the in-process fake source (state in data/demo/mock/, bundles in web/public/data/, no network)
 	$(PY) -m skywatch.run --mock-api
 
-dry-run: ## Real fetch + score with your env secrets; writes nothing, sends nothing
+dry-run: ## Search and score without writing files or sending alerts; searches only on a GitHub-hosted runner or with SKYWATCH_ALLOW_LIVE=1, otherwise reports the provider as disabled
 	$(PY) -m skywatch.run --dry-run
 
 reset-demo: ## Delete demo/mock state under data/demo/

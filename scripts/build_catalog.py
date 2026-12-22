@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Deterministic registry builder: config/targets.json + config/airlines.json (ARCHITECTURE.md §4).
+"""Deterministic registry builder: config/targets.json (ARCHITECTURE.md §4).
 
 Inputs
-  config/nations_master.json   frozen 167 nations (order, names, region, continent)
-  config/origins.json          frozen 6 origins (copied verbatim into targets.json)
+  config/nations_master.json   the nations (order, names, region, continent)
+  config/origins.json          the home airports (copied verbatim into targets.json)
   config/city_selection.json   curated cities per nation, centroids, gateway and restriction notes
-  Travelpayouts static reference data (countries, cities, airports, airlines; public, no token)
+  Travelpayouts static reference data (countries, cities, airports; public, no token)
 
 Where the reference data comes from
   default              download (raw files cached in data/cache/reference/, reused for 24 h);
@@ -19,7 +19,7 @@ digest is computed over the extracted subset, so a network build and an offline 
 data report the same digest.
 
 Exit codes: 0 ok; 1 validation failed (nothing written) or refresh impossible; 2 usage error;
-3 `--check` found that the committed outputs are stale.
+3 `--check` found that the committed registry is stale.
 """
 
 from __future__ import annotations
@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import re
 import sys
 import time
 from collections import Counter
@@ -48,7 +47,7 @@ from skywatch.config import load_settings  # noqa: E402
 from skywatch.geo import haversine_km  # noqa: E402
 from skywatch.jsonio import dumps_compact, dumps_deterministic, read_json, write_json, write_text_if_changed  # noqa: E402
 
-REFERENCE_KINDS: tuple[str, ...] = ("countries", "cities", "airports", "airlines")
+REFERENCE_KINDS: tuple[str, ...] = ("countries", "cities", "airports")
 REFERENCE_URL = "https://api.travelpayouts.com/data/en/{kind}.json"
 CACHE_DIR = paths.DATA_DIR / "cache" / "reference"
 CACHE_MAX_AGE_SECONDS = 24 * 3600
@@ -56,7 +55,6 @@ DOWNLOAD_TIMEOUT_SECONDS = 60.0
 COORD_DP = 4  # ~11 m; keeps the generated file stable and readable
 AIRPORT_FAR_KM = 150.0  # sanity warning: primary airport unusually far from its city's coordinates
 EXTRA_COUNTRIES: tuple[str, ...] = ("US",)  # the origins' country
-AIRLINE_IATA_RE = re.compile(r"^[A-Z0-9]{2}$")
 SCHEMA_VERSION = 1
 
 # Fields kept from each Travelpayouts table (everything else is dropped from the committed subset).
@@ -64,7 +62,6 @@ KEEP_FIELDS: dict[str, tuple[str, ...]] = {
     "countries": ("code", "name"),
     "cities": ("code", "name", "country_code", "time_zone", "coordinates", "has_flightable_airport"),
     "airports": ("code", "name", "city_code", "country_code", "time_zone", "iata_type", "flightable", "coordinates"),
-    "airlines": ("code", "name"),
 }
 
 
@@ -120,7 +117,6 @@ class Reference:
     countries: dict[str, dict[str, Any]]
     cities: dict[str, dict[str, Any]]
     airports: dict[str, dict[str, Any]]
-    airlines: dict[str, dict[str, Any]]
     source: str  # "travelpayouts" | "fallback"
 
     @classmethod
@@ -143,7 +139,7 @@ def download_reference(
     transport: httpx.BaseTransport | None = None,
     timeout: float = DOWNLOAD_TIMEOUT_SECONDS,
 ) -> Reference:
-    """Download the four public reference files (no token), caching the raw bodies in `cache_dir`.
+    """Download the three public reference files (no token), caching the raw bodies in `cache_dir`.
 
     A cached file younger than `max_age_seconds` is reused; `None` forces a fresh download.
     Raises httpx.HTTPError / ReferenceDataError / ValueError on failure.
@@ -193,9 +189,9 @@ def extract_subset(
 ) -> dict[str, list[dict[str, Any]]]:
     """The small subset of `ref` the builder needs: this is what config/reference/ commits.
 
-    countries: the 167 nations + US + gateway host countries; cities: selected cities + the
-    origins' metro cities; airports: selected airports + the 6 origin airports; airlines: every
-    airline with a 2-character IATA code. Records keep only KEEP_FIELDS, sorted by code.
+    countries: the master-list nations + US + gateway host countries; cities: selected cities + the
+    origins' metro cities; airports: selected airports + the origin airports. Records keep only
+    KEEP_FIELDS, sorted by code.
     """
     origin_iatas = [str(o["iata"]) for o in origins]
     city_codes = {str(c["code"]) for c in _selected_cities(selection)}
@@ -205,13 +201,7 @@ def extract_subset(
     airport_codes |= set(origin_iatas)
     country_codes = {str(n["iso2"]) for n in master["nations"]} | set(EXTRA_COUNTRIES)
     country_codes |= {ref.cities[c]["country_code"] for c in city_codes if c in ref.cities}
-    airlines = [
-        a
-        for code, a in ref.airlines.items()
-        if AIRLINE_IATA_RE.match(code) and isinstance(a.get("name"), str) and a["name"].strip()
-    ]
     return {
-        "airlines": sorted(airlines, key=lambda r: r["code"]),
         "airports": sorted((ref.airports[c] for c in airport_codes if c in ref.airports), key=lambda r: r["code"]),
         "cities": sorted((ref.cities[c] for c in city_codes if c in ref.cities), key=lambda r: r["code"]),
         "countries": sorted(
@@ -247,7 +237,6 @@ def write_reference_subset(subset: Mapping[str, list[dict[str, Any]]], reference
 @dataclass(slots=True)
 class BuildResult:
     targets: dict[str, Any]
-    airlines: dict[str, Any]
     subset: dict[str, list[dict[str, Any]]]
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -295,8 +284,8 @@ def build(
             errors.append(f"origin {o['iata']}: not in reference airports")
         elif ap.get("city_code") != o.get("metro"):
             warnings.append(
-                f"origin {o['iata']}: origins.json metro {o.get('metro')!r} but Travelpayouts city_code is "
-                f"{ap.get('city_code')!r} (rows for {o.get('metro')!r} never come from a {o['iata']} query)"
+                f"origin {o['iata']}: its metro is {o.get('metro')!r} in origins.json, but {ap.get('city_code')!r} in the "
+                "reference data"
             )
 
     nations_out: list[dict[str, Any]] = []
@@ -424,18 +413,13 @@ def build(
             "cities": n_cities,
             "nations": len(nations_out),
             "origins": len(origins),
-            "routes": n_cities * len(origins),
         },
         "nations": nations_out,
         "origins": [{k: o.get(k) for k in origin_keys} for o in origins],
         "schema_version": SCHEMA_VERSION,
         "source": {"reference": ref.source, "reference_digest": subset_digest(subset)},
     }
-    airlines = {
-        "airlines": {r["code"]: r["name"].strip() for r in subset["airlines"]},
-        "schema_version": SCHEMA_VERSION,
-    }
-    return BuildResult(targets=targets, airlines=airlines, subset=subset, errors=errors, warnings=warnings)
+    return BuildResult(targets=targets, subset=subset, errors=errors, warnings=warnings)
 
 
 def render_targets(targets: Mapping[str, Any]) -> str:
@@ -443,22 +427,18 @@ def render_targets(targets: Mapping[str, Any]) -> str:
     return dumps_deterministic(targets, expand_keys=("nations", "origins"))
 
 
-def render_airlines(airlines: Mapping[str, Any]) -> str:
-    return dumps_deterministic(airlines, expand_keys=("airlines",))
-
-
 # --------------------------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------------------------
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Build config/targets.json and config/airlines.json.")
+    p = argparse.ArgumentParser(description="Build config/targets.json.")
     p.add_argument("--offline", action="store_true", help="use only the committed reference subset")
     p.add_argument(
         "--refresh-reference",
         action="store_true",
         help="download fresh reference data and rewrite config/reference/ from it",
     )
-    p.add_argument("--check", action="store_true", help="exit 3 if outputs would change (writes nothing)")
+    p.add_argument("--check", action="store_true", help="exit 3 if the output would change (writes nothing)")
     p.add_argument("--verbose", action="store_true", help="also list all warnings")
     p.add_argument("--master", type=Path, default=paths.NATIONS_MASTER_PATH)
     p.add_argument("--origins", type=Path, default=paths.ORIGINS_PATH)
@@ -467,7 +447,6 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--reference-dir", type=Path, default=paths.REFERENCE_DIR)
     p.add_argument("--cache-dir", type=Path, default=CACHE_DIR)
     p.add_argument("--targets-out", type=Path, default=paths.TARGETS_PATH)
-    p.add_argument("--airlines-out", type=Path, default=paths.AIRLINES_PATH)
     return p
 
 
@@ -486,8 +465,7 @@ def _print_summary(result: BuildResult, master: Mapping[str, Any], wrote: list[s
         f"restricted {sum(n['restricted'] for n in nations)})"
     )
     print(f"  cities     {t['counts']['cities']}")
-    print(f"  routes     {t['counts']['routes']}  ({t['counts']['cities']} cities x {t['counts']['origins']} origins)")
-    print(f"  airlines   {len(result.airlines['airlines'])}")
+    print(f"  origins    {t['counts']['origins']}")
     print("  by region  " + " | ".join(f"{r} {per_region[r]}" for r in ordered))
     for line in wrote:
         print(f"  {line}")
@@ -540,9 +518,11 @@ def main(argv: Sequence[str] | None = None, *, transport: httpx.BaseTransport | 
         return 1
 
     settings = load_settings(args.settings)
+    expected: dict[str, Any] = {
+        "expected_origins": settings.origins, "known_cities": settings.kiwi.self_transfer, "master_path": args.master
+    }
     try:
-        catalog = catalog_from_dict(result.targets, airlines=result.airlines["airlines"])
-        catalog.validate(expected_origins=settings.origins, master_path=args.master)
+        catalog_from_dict(result.targets).validate(**expected)
     except CatalogError as exc:
         print(f"error: Catalog.validate() failed: {exc}", file=sys.stderr)
         return 1
@@ -558,31 +538,22 @@ def main(argv: Sequence[str] | None = None, *, transport: httpx.BaseTransport | 
         if isinstance(old_source, dict) and old_source.get("reference_digest") == result.targets["source"]["reference_digest"]:
             result.targets["source"]["reference"] = old_source.get("reference", ref.source)
     targets_text = render_targets(result.targets)
-    airlines_text = render_airlines(result.airlines)
     if args.check:
-        stale = [
-            str(p)
-            for p, text in ((args.targets_out, targets_text), (args.airlines_out, airlines_text))
-            if not p.exists() or p.read_text(encoding="utf-8") != text
-        ]
-        if stale:
-            print("stale: " + ", ".join(stale), file=sys.stderr)
+        if not args.targets_out.exists() or args.targets_out.read_text(encoding="utf-8") != targets_text:
+            print(f"stale: {args.targets_out}", file=sys.stderr)
             return 3
-        print("catalog outputs are up to date")
+        print("the registry is up to date")
         return 0
 
     wrote: list[str] = []
     if args.refresh_reference:
-        changed = write_reference_subset(result.subset, args.reference_dir)
-        wrote.append(f"reference  {args.reference_dir} ({len(changed)} file(s) changed)")
-    for path, text in ((args.targets_out, targets_text), (args.airlines_out, airlines_text)):
-        changed = write_text_if_changed(path, text)
-        wrote.append(f"wrote      {path} ({'changed' if changed else 'unchanged'})")
+        files = write_reference_subset(result.subset, args.reference_dir)
+        wrote.append(f"reference  {args.reference_dir} ({len(files)} file(s) changed)")
+    changed = write_text_if_changed(args.targets_out, targets_text)
+    wrote.append(f"wrote      {args.targets_out} ({'changed' if changed else 'unchanged'})")
 
     try:  # round-trip sanity check through the runtime loader
-        load_catalog(args.targets_out, airlines_path=args.airlines_out).validate(
-            expected_origins=settings.origins, master_path=args.master
-        )
+        load_catalog(args.targets_out).validate(**expected)
     except CatalogError as exc:
         print(f"error: written catalog failed validation: {exc}", file=sys.stderr)
         return 1

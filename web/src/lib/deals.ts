@@ -1,62 +1,56 @@
-/** Route / nation display semantics shared by the globe, directory and drill-down. */
-import type { NationSummary, RouteStatus, Scores } from '../types/bundles'
-import { DEAL_TIERS, NO_DATA_COLOR, WARMING_COLOR, scoreColor } from './colors'
+/** Trip and nation display rules shared by the globe, the directory and the drill-down. */
+import type { CalendarBlock, FareSource, Scores, TripStatus, TripTypeInfo } from '../types/bundles'
+import { DEAL_TIERS, NO_DATA_COLOR, WARMING_COLOR } from './colors'
+import { plural } from './format'
 
-/** Globe/legend color mode: strict = historical deals only; preview = warming routes by provisional score. */
-export type ColorMode = 'strict' | 'preview'
+/**
+ * Globe color mode (§10.5): "Deal score" colors a VERIFIED trip by its deal score and a warming trip cyan;
+ * "Preview score" colors every trip with a price by its preview score.
+ */
+export type ColorMode = 'deal' | 'preview'
 
-export interface StatusScores extends Scores {
-  status: RouteStatus
+/** The part of a TripRef, GlobeArc or TripDetail that decides its color and pills. */
+interface StatusAndScores {
+  status: TripStatus
+  scores: Scores
 }
 
-/** Display color for any scored route-like object (§7.4 + muted warming/no-data states). */
-export function routeColor(r: StatusScores, mode: ColorMode = 'strict'): string {
-  if (r.status === 'VERIFIED') {
-    if (r.color) return r.color
-    return r.deal_score !== null ? scoreColor(r.deal_score) : NO_DATA_COLOR
-  }
-  if (r.status === 'WARMING_UP') {
-    if (mode === 'preview') {
-      if (r.provisional_color) return r.provisional_color
-      if (r.provisional_value_score !== null) return scoreColor(r.provisional_value_score)
-    }
-    return WARMING_COLOR
-  }
-  return NO_DATA_COLOR
+/** Display color of a trip (§7.4, §10.5): slate when the mode has no color for it. */
+export function tripColor(t: StatusAndScores, mode: ColorMode = 'deal'): string {
+  if (mode === 'preview') return t.scores.provisional_color ?? NO_DATA_COLOR
+  if (t.status === 'VERIFIED') return t.scores.color ?? NO_DATA_COLOR
+  return t.status === 'WARMING_UP' ? WARMING_COLOR : NO_DATA_COLOR
 }
 
-/** VERIFIED with a STEAL / GREAT_DEAL / GOOD_DEAL tier. */
-export function isDeal(r: StatusScores | null | undefined): boolean {
-  return Boolean(r && r.status === 'VERIFIED' && r.tier && DEAL_TIERS.has(r.tier))
+/** VERIFIED with a STEAL, GREAT_DEAL or GOOD_DEAL tier. */
+export function isDeal(t: StatusAndScores | null | undefined): boolean {
+  return Boolean(t && t.status === 'VERIFIED' && t.scores.tier !== null && DEAL_TIERS.has(t.scores.tier))
 }
 
-/** 'Warming up 3/7d' (capped at the requirement). */
-export function warmupText(sampleDays: number, requiredDays: number, capitalized = false): string {
-  const x = Math.max(0, Math.min(sampleDays, requiredDays))
-  return `${capitalized ? 'Warming Up' : 'Warming up'} ${x}/${requiredDays}d`
+/** 'Warming up 2/3 days': the earlier days with a price, capped at the requirement. */
+export function warmupText(sampleDays: number, requiredDays: number): string {
+  const days = Math.max(0, Math.min(sampleDays, requiredDays))
+  return `Warming up ${days}/${plural(requiredDays, 'day')}`
 }
 
-export type NationPillKind = 'deal' | 'warming' | 'nodata'
-
-/** What the directory pill for a nation should show. */
-export function nationPill(n: NationSummary): NationPillKind {
-  if (n.coverage === 'LIVE' && n.best_deal && n.best_deal.drop_pct !== null) return 'deal'
-  if (n.coverage === 'NO_DATA') return 'nodata'
-  return 'warming'
+/** The title of the warming pill: why a trip seen today for the first time still says 0. */
+export function warmupTitle(requiredDays: number): string {
+  return `A deal score needs a price on ${plural(requiredDays, 'earlier day')}. The price of a day counts from the next day on.`
 }
 
-export const SOURCE_LABELS: Readonly<Record<string, string>> = {
-  travelpayouts_dates: 'TP dates',
-  travelpayouts_latest: 'TP latest',
-  serpapi_explore: 'SerpApi',
-  demo: 'Demo',
-  mock: 'Mock',
+/** The trip types that have an active slot today (calendar.slots), in TRIP_TYPES order, with their labels. */
+export function activeTripTypes(calendar: Pick<CalendarBlock, 'trip_types' | 'slots'>): TripTypeInfo[] {
+  return calendar.trip_types.filter((t) => calendar.slots.some((s) => s.trip === t.trip))
 }
 
-export const SOURCE_TITLES: Readonly<Record<string, string>> = {
-  travelpayouts_dates: 'Travelpayouts prices_for_dates (cached fares)',
-  travelpayouts_latest: 'Travelpayouts get_latest_prices (cached fares)',
-  serpapi_explore: 'SerpApi Google Travel Explore',
-  demo: 'Synthetic demo fare',
-  mock: 'Mock API fare',
+export const SOURCE_LABELS: Readonly<Record<FareSource, string>> = {
+  kiwi: 'Kiwi.com',
+  demo: 'Demo price',
+  mock: 'Mock price',
+}
+
+export const SOURCE_TITLES: Readonly<Record<FareSource, string>> = {
+  kiwi: 'A live fare from Kiwi.com',
+  demo: 'A made-up price from the demo data, not a looked-up fare',
+  mock: 'A price from the fake source of a mock run, not a looked-up fare',
 }

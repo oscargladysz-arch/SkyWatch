@@ -1,20 +1,23 @@
 """Static dashboard bundles (ARCHITECTURE.md §9): the frontend contract.
 
-Writes under ``out_dir`` (normally ``web/public/data``):
+``export_bundles`` writes three kinds of files under ``out_dir`` (normally ``web/public/data``):
 
-* ``summary.json``: ``SummaryBundle`` (167 nations, globe points/arcs, global stats);
-* ``nations/{ISO2}.json``: one ``NationBundle`` per nation (every city, exactly 6 routes each, in
-  ``settings.origins`` order). Nation files contain **no export timestamps**, so unchanged nations
-  never churn git; orphan nation files are removed;
-* ``telemetry.json``: the ``TelemetryDoc`` exactly as passed in (one run per line).
+* ``summary.json`` is the ``SummaryBundle``. It holds the settings the dashboard reads, the six home airports
+  and their mean point, the calendar block, the global stats, one row per catalog nation and the globe.
+* ``nations/{ISO2}.json`` is the ``NationBundle`` of one catalog nation. It holds the nation's cities, each with
+  one trip per active slot of a trip type the city is eligible for, in slot order. A nation file holds no
+  export timestamp, so an unchanged nation writes the same bytes. Nation files of nations that are not in the
+  catalog are removed.
+* ``telemetry.json`` is the telemetry document as it is passed in, with one run per line.
 
-Every key of the TypeScript interfaces is always present (``null`` when absent). Writes are
-deterministic and write-only-if-changed (``skywatch.jsonio.write_json``).
+Every member of the TypeScript interfaces is always present, with ``null`` for a missing value. The files are
+deterministic JSON and are written only when their bytes change.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,194 +26,285 @@ from .catalog import Catalog, City, Nation
 from .config import Settings
 from .engine import (
     EngineResult,
-    ScoredRoute,
+    ScoredTrip,
     best_status,
     is_gateway_nation,
     nation_coverage,
     pick_best_deal,
+    pick_by_trip,
     pick_cheapest,
     pick_city_best,
 )
+from .geo import mean_point
 from .jsonio import dumps_deterministic, write_text_if_changed
-from .models import BundleMode, Fare, route_key
+from .models import TRIP_TYPES, BundleMode, Fare, Flight, Offer, TripType
 from .paths import web_paths
-from .scoring import is_deal_tier
-from .timeutil import iso_utc, today_utc
+from .scoring import is_deal_tier, round_half_up
+from .timeutil import iso_utc
+from .trips import (
+    WEEKDAY_NAMES,
+    Slot,
+    TripContext,
+    TripRules,
+    Window,
+    active_slots,
+    city_facts,
+    slot_label,
+    slot_options,
+    trip_type_label,
+)
 
 log = logging.getLogger(__name__)
 
-BUNDLE_SCHEMA_VERSION = 1
-SUMMARY_BUDGET_BYTES = 1536 * 1024  # ≈1.1 MB at 100% route coverage; ~70–110 KB gzipped on Pages
+BUNDLE_SCHEMA_VERSION = 2
+SUMMARY_BUDGET_BYTES = 1536 * 1024  # the budgets only warn (§9.8)
 NATION_BUDGET_BYTES = 80 * 1024
 TELEMETRY_BUDGET_BYTES = 250 * 1024
+_BASELINE_KEYS = ("median", "p25", "min", "max", "sample_days")
 
 
-# --------------------------------------------------------------------------- small views
-def _scores(r: ScoredRoute) -> dict[str, Any]:
+# ---- views of one trip -----------------------------------------------------------------------------------
+def _scores(trip: ScoredTrip) -> dict[str, Any]:
     return {
-        "drop_pct": r.drop_pct,
-        "deal_score": r.deal_score,
-        "tier": r.tier,
-        "color": r.color,
-        "provisional_value_score": r.provisional_value_score,
-        "provisional_color": r.provisional_color,
+        "drop_pct": trip.drop_pct,
+        "deal_score": trip.deal_score,
+        "tier": trip.tier,
+        "color": trip.color,
+        "provisional_value_score": trip.provisional_value_score,
+        "provisional_color": trip.provisional_color,
     }
 
 
-def route_ref(r: ScoredRoute | None, catalog: Catalog) -> dict[str, Any] | None:
-    """``RouteRef`` for a route with a current fare (None otherwise)."""
-    if r is None or r.fare is None:
+def trip_ref(trip: ScoredTrip | None, catalog: Catalog) -> dict[str, Any] | None:
+    """``TripRef`` of a trip with a fare; None when there is no trip or it has no fare."""
+    if trip is None or trip.fare is None:
         return None
-    city = catalog.city(r.city)
-    nation = catalog.nation(city.iso2)
+    fare = trip.fare
     return {
-        **_scores(r),
-        "key": r.key,
-        "origin": r.origin,
-        "city": city.code,
-        "city_name": city.name,
-        "iso2": nation.iso2,
-        "nation": nation.name,
-        "status": r.status,
-        "window": r.fare.window,
-        "price_usd": r.fare.price_usd,
-        "depart_date": r.fare.depart_date,
-        "return_date": r.fare.return_date,
-        "nights": r.fare.nights,
-        "sample_days": r.sample_days,
+        "key": trip.key,
+        "slot": trip.slot,
+        "trip": trip.trip,
+        "break_id": trip.break_id,
+        "label": trip.label,
+        "city": trip.city,
+        "city_name": catalog.city(trip.city).name,
+        "iso2": trip.iso2,
+        "nation": catalog.nation(trip.iso2).name,
+        "status": trip.status,
+        "price_usd": fare.price_usd,
+        "depart_date": fare.depart_date,
+        "return_date": fare.return_date,
+        "days": fare.days,
+        "origin": fare.offer.origin,
+        "stops": fare.offer.stops,
+        "observed_at": fare.observed_at,
+        "sample_days": trip.sample_days,
+        "scores": _scores(trip),
     }
 
 
-def fare_view(fare: Fare, catalog: Catalog) -> dict[str, Any]:
-    """``FareView``."""
+def flight_view(flight: Flight) -> dict[str, Any]:
+    """``FlightView``: one direction, with local times."""
+    return {
+        "from": flight.origin,
+        "to": flight.dest,
+        "departs": flight.departs,
+        "arrives": flight.arrives,
+        "minutes": flight.minutes,
+        "stops": list(flight.stops),
+        "airlines": list(flight.airlines),
+    }
+
+
+def fare_view(fare: Fare) -> dict[str, Any]:
+    """``FareView``: the current fare with its flights, its bags and its links."""
+    offer, bags = fare.offer, fare.offer.bags
     return {
         "price_usd": fare.price_usd,
         "depart_date": fare.depart_date,
         "return_date": fare.return_date,
-        "nights": fare.nights,
-        "window": fare.window,
-        "weekday_match": bool(fare.weekday_match),
-        "airline": fare.airline,
-        "airline_name": catalog.airline_name(fare.airline),
-        "stops": fare.stops,
-        "duration_minutes": fare.duration_minutes,
-        "dest_airport": fare.dest_airport,
+        "days": fare.days,
+        "outbound": flight_view(offer.outbound),
+        "inbound": flight_view(offer.inbound),
+        "bags": None
+        if bags is None
+        else {
+            "personal_item": bags.personal_item,
+            "cabin_bag": bags.cabin_bag,
+            "checked_bag": bags.checked_bag,
+        },
         "source": fare.source,
-        "found_at": fare.found_at,
         "observed_at": fare.observed_at,
+        "booking_link": offer.link,
         "google_flights_link": fare.google_flights_link,
-        "aviasales_link": fare.aviasales_link,
     }
 
 
-def baseline_view(stats: dict[str, Any] | None) -> dict[str, Any] | None:
-    """``BaselineStats`` (exactly the five contract keys)."""
+def option_view(offer: Offer) -> dict[str, Any]:
+    """``FareOption``: another offer of the same answer, which leaves on another day."""
+    return {
+        "price_usd": offer.price_usd,
+        "depart_date": offer.depart_date,
+        "return_date": offer.return_date,
+        "days": offer.days,
+        "origin": offer.origin,
+        "stops": offer.stops,
+        "booking_link": offer.link,
+    }
+
+
+def baseline_view(stats: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """``BaselineStats``: exactly the five members of the contract; None without prior days."""
     if not stats:
         return None
-    return {k: stats[k] for k in ("median", "p25", "min", "max", "sample_days")}
+    return {key: stats[key] for key in _BASELINE_KEYS}
 
 
-def sparkline(series: dict[str, int], run_day: str, days: int) -> dict[str, Any] | None:
-    """``Sparkline``: daily lowest prices for consecutive UTC days ending on ``run_day``.
+def sparkline(series: Mapping[str, int], run_day: str, days: int) -> dict[str, Any] | None:
+    """``Sparkline``: the daily values of the consecutive UTC days that end on ``run_day``.
 
-    At most ``days`` values; leading nulls are trimmed; None when no day in range has a price.
+    At most ``days`` values, the leading days without a value removed; None when no day has a value.
     """
-    if days < 1 or not series:
-        return None
     end = date.fromisoformat(run_day)
     start = end - timedelta(days=days - 1)
     values = [series.get((start + timedelta(days=i)).isoformat()) for i in range(days)]
-    first = next((i for i, v in enumerate(values) if v is not None), None)
+    first = next((i for i, value in enumerate(values) if value is not None), None)
     if first is None:
         return None
     return {"start": (start + timedelta(days=first)).isoformat(), "values": values[first:]}
 
 
-def globe_arc(r: ScoredRoute, *, is_city_best: bool) -> dict[str, Any]:
-    """``GlobeArc`` (only for routes with a current fare)."""
-    assert r.fare is not None
+def trip_detail(trip: ScoredTrip, settings: Settings, run_day: str, *, is_best: bool) -> dict[str, Any]:
+    """``TripDetail``: one trip of a city."""
     return {
-        **_scores(r),
-        "key": r.key,
-        "origin": r.origin,
-        "city": r.city,
-        "iso2": r.iso2,
-        "status": r.status,
-        "window": r.fare.window,
-        "price_usd": r.fare.price_usd,
-        "depart_date": r.fare.depart_date,
-        "return_date": r.fare.return_date,
-        "nights": r.fare.nights,
-        "stops": r.fare.stops,
-        "airline": r.fare.airline,
-        "sample_days": r.sample_days,
-        "is_city_best": is_city_best,
+        "key": trip.key,
+        "slot": trip.slot,
+        "trip": trip.trip,
+        "break_id": trip.break_id,
+        "label": trip.label,
+        "status": trip.status,
+        "no_data_reason": trip.no_data_reason,
+        "fare": None if trip.fare is None else fare_view(trip.fare),
+        "alternatives": [option_view(offer) for offer in trip.alternatives],
+        "baseline": baseline_view(trip.baseline),
+        "sample_days": trip.sample_days,
+        "required_days": settings.history.min_baseline_days,
+        "scores": _scores(trip),
+        "is_best": is_best,
+        "sparkline": sparkline(trip.series, run_day, settings.history.sparkline_days),
+        "checked_at": trip.checked_at,
+        "max_travel_minutes": trip.max_travel_minutes,
+        "self_transfer": trip.self_transfer,
     }
 
 
-def _no_data_route(origin: str, city: City) -> ScoredRoute:
-    """Placeholder for a catalog route missing from the engine result (keeps bundles complete)."""
-    return ScoredRoute(
-        key=route_key(origin, city.code), origin=origin, city=city.code, iso2=city.iso2, status="NO_DATA",
-        fare=None, fresh=False, baseline=None, sample_days=0, drop_pct=None, deal_score=None, tier=None,
-        color=None, provisional_value_score=None, provisional_color=None, series={},
-    )
+# ---- settings and calendar -------------------------------------------------------------------------------
+def settings_block(settings: Settings) -> dict[str, Any]:
+    """``SummarySettings``: the settings the dashboard reads."""
+    return {
+        "origins": list(settings.origins),
+        "home_areas": [list(area) for area in settings.home_areas],
+        "horizon_days": settings.search.horizon_days,
+        "first_day_from_hour": settings.trips.first_day_from_hour,
+        "searches_per_scrape": settings.kiwi.max_requests_per_run,
+        "fare_ttl_hours": settings.state.fare_ttl_hours,
+        "min_baseline_days": settings.history.min_baseline_days,
+        "alert_min_drop_pct": settings.alerts.min_drop_pct,
+        "clamp_pct": settings.scoring.clamp_pct,
+        "cadence_hours": settings.schedule.cadence_hours,
+        "cron": settings.schedule.cron,
+        "dashboard_url": settings.dashboard_url,
+    }
 
 
-# --------------------------------------------------------------------------- bundle builder
+def _trip_type_info(trip_type: TripType, rules: TripRules) -> dict[str, Any]:
+    weekday: str | None = None
+    if trip_type == "long_weekend":
+        weekday = WEEKDAY_NAMES[rules.long_weekend.depart_weekday]
+        days_min = days_max = rules.long_weekend.nights + 1
+    else:
+        rule = rules.break_8 if trip_type == "break_8" else rules.break_11
+        days_min, days_max = rule.days_min, rule.days_max
+    return {
+        "trip": trip_type,
+        "label": trip_type_label(trip_type, rules),
+        "enabled": rules.enabled(trip_type),
+        "depart_weekday": weekday,
+        "days_min": days_min,
+        "days_max": days_max,
+        "max_travel_minutes": rules.limit_out(trip_type),
+        "return_max_travel_minutes": rules.limit_back(trip_type),
+    }
+
+
+def _window_view(window: Window) -> dict[str, Any]:
+    return {
+        "id": window.id,
+        "name": window.name,
+        "first_day": window.first_day.isoformat(),
+        "last_day": window.last_day.isoformat(),
+        "days": window.days,
+    }
+
+
+def _slot_info(slot: Slot, ctx: TripContext) -> dict[str, Any]:
+    options = slot_options(slot, ctx)
+    return {
+        "id": slot.id,
+        "trip": slot.trip_type,
+        "break_id": slot.break_id,
+        "label": slot_label(slot, ctx),
+        "first_depart": min(depart for depart, _ in options).isoformat(),
+        "last_return": max(ret for _, ret in options).isoformat(),
+        "options": len(options),
+    }
+
+
+def calendar_block(settings: Settings, ctx: TripContext) -> dict[str, Any]:
+    """``CalendarBlock``: the trip rules and the calendar of the settings, and the slots active on ``ctx.today``."""
+    calendar = settings.calendar
+    return {
+        "name": calendar.name,
+        "today": ctx.today.isoformat(),
+        "first_depart": ctx.first_depart.isoformat(),
+        "last_return": ctx.last_return.isoformat(),
+        "trip_types": [_trip_type_info(trip_type, settings.trips) for trip_type in TRIP_TYPES],
+        "breaks": [_window_view(window) for window in calendar.breaks],
+        "blackouts": [_window_view(window) for window in calendar.blackouts],
+        "note": calendar.note,
+        "slots": [_slot_info(slot, ctx) for slot in active_slots(ctx)],
+    }
+
+
+def _city_gateway_note(nation: Nation) -> str | None:
+    return next((city.gateway_note for city in nation.cities if city.is_gateway and city.gateway_note), None)
+
+
+# ---- bundles ---------------------------------------------------------------------------------------------
 class BundleBuilder:
-    """Builds every bundle object from one ``EngineResult`` (pure; no I/O)."""
+    """Builds every bundle object of one export from an ``EngineResult`` (pure; no I/O)."""
 
-    def __init__(
-        self, settings: Settings, catalog: Catalog, result: EngineResult, *, mode: BundleMode, run_day: str
-    ) -> None:
+    def __init__(self, settings: Settings, catalog: Catalog, result: EngineResult, *, mode: BundleMode) -> None:
         self.settings = settings
         self.catalog = catalog
         self.result = result
         self.mode = mode
-        self.run_day = run_day
-        self.origins = tuple(settings.origins)
-        missing = 0
-        # city code -> its routes in settings.origins order
-        self.city_routes: dict[str, list[ScoredRoute]] = {}
-        for city in catalog.cities():
-            routes = []
-            for origin in self.origins:
-                r = result.routes.get(route_key(origin, city.code))
-                if r is None:
-                    missing += 1
-                    r = _no_data_route(origin, city)
-                routes.append(r)
-            self.city_routes[city.code] = routes
-        if missing:
-            log.warning("export: %d catalog routes missing from the engine result; exported as NO_DATA", missing)
-        self.city_best: dict[str, ScoredRoute | None] = {
-            code: pick_city_best(routes) for code, routes in self.city_routes.items()
-        }
-        self._nation_summaries: dict[str, dict[str, Any]] = {}
+        # EngineResult.trips is in catalog order, so each city's list is in slot order.
+        self.city_trips: dict[str, list[ScoredTrip]] = {city.code: [] for city in catalog.cities()}
+        for trip in result.trips.values():
+            self.city_trips[trip.city].append(trip)
+        self.city_best = {code: pick_city_best(trips) for code, trips in self.city_trips.items()}
+        self.facts = {city.code: city_facts(city, catalog.origins, settings.trips) for city in catalog.cities()}
 
-    # ---- helpers -----------------------------------------------------------------------
-    def nation_routes(self, nation: Nation) -> list[ScoredRoute]:
-        return [r for c in nation.cities for r in self.city_routes[c.code]]
+    def nation_trips(self, nation: Nation) -> list[ScoredTrip]:
+        """The trips of the nation's cities, in catalog order."""
+        return [trip for city in nation.cities for trip in self.city_trips[city.code]]
 
-    def all_routes(self) -> list[ScoredRoute]:
-        return [r for c in self.catalog.cities() for r in self.city_routes[c.code]]
-
-    def is_city_best(self, r: ScoredRoute) -> bool:
-        best = self.city_best.get(r.city)
-        return best is not None and r.fare is not None and best.key == r.key
-
-    # ---- §9.1 ----------------------------------------------------------------------------
     def nation_summary(self, nation: Nation) -> dict[str, Any]:
-        cached = self._nation_summaries.get(nation.iso2)
-        if cached is not None:
-            return cached
-        routes = self.nation_routes(nation)
-        with_fares = [r for r in routes if r.fare is not None]
-        cheapest = pick_cheapest(routes)
-        best = pick_best_deal(routes)
-        best_origin = (best or cheapest).origin if (best or cheapest) else None
-        summary = {
+        """``NationSummary``: one directory row, also the header of the nation bundle."""
+        trips = self.nation_trips(nation)
+        with_fares = [trip for trip in trips if trip.fare is not None]
+        return {
             "iso2": nation.iso2,
             "name": nation.name,
             "region": nation.region,
@@ -220,130 +314,112 @@ class BundleBuilder:
             "gateway_note": nation.gateway_note or _city_gateway_note(nation),
             "restricted": nation.restricted,
             "restriction_note": nation.restriction_note,
-            "coverage": nation_coverage(routes),
+            "coverage": nation_coverage(trips),
             "city_count": len(nation.cities),
-            "cities": [c.code for c in nation.cities],
-            "routes_total": len(routes),
-            "routes_with_fares": len(with_fares),
-            "routes_verified": sum(1 for r in routes if r.status == "VERIFIED"),
-            "warmup_days": max((r.sample_days for r in with_fares), default=0),
-            "cheapest": route_ref(cheapest, self.catalog),
-            "best_deal": route_ref(best, self.catalog),
-            "best_origin": best_origin,
-        }
-        self._nation_summaries[nation.iso2] = summary
-        return summary
-
-    def settings_block(self) -> dict[str, Any]:
-        s = self.settings
-        return {
-            "origins": list(self.origins),
-            "nights_min": s.search.nights_min,
-            "nights_max": s.search.nights_max,
-            "flex_enabled": s.search.flex.enabled,
-            "flex_nights_min": s.search.flex.nights_min,
-            "flex_nights_max": s.search.flex.nights_max,
-            "min_baseline_days": s.history.min_baseline_days,
-            "alert_min_drop_pct": s.alerts.min_drop_pct,
-            "clamp_pct": s.scoring.clamp_pct,
-            "cadence_hours": s.schedule.cadence_hours,
-            "cron": s.schedule.cron,
-            "dashboard_url": s.dashboard_url,
+            "cities": [city.code for city in nation.cities],
+            "trips_total": len(trips),
+            "trips_with_fares": len(with_fares),
+            "trips_verified": sum(1 for trip in trips if trip.status == "VERIFIED"),
+            "warmup_days": max((trip.sample_days for trip in with_fares), default=0),
+            "cheapest": trip_ref(pick_cheapest(trips), self.catalog),
+            "best_deal": trip_ref(pick_best_deal(trips), self.catalog),
+            "by_trip": {trip_type: trip_ref(best, self.catalog) for trip_type, best in pick_by_trip(trips).items()},
         }
 
-    def origins_block(self) -> list[dict[str, Any]]:
+    def origins(self) -> list[dict[str, Any]]:
+        """``OriginInfo`` of the six home airports, in settings.origins order."""
         out = []
-        for code in self.origins:
-            o = self.catalog.origin(code)
+        for code in self.settings.origins:
+            origin = self.catalog.origin(code)
             out.append(
-                {"iata": o.iata, "name": o.name, "short_name": o.short_name, "metro": o.metro, "lat": o.lat, "lon": o.lon}
+                {
+                    "iata": origin.iata,
+                    "name": origin.name,
+                    "short_name": origin.short_name,
+                    "metro": origin.metro,
+                    "lat": origin.lat,
+                    "lon": origin.lon,
+                }
             )
         return out
 
+    def home(self) -> dict[str, float]:
+        """The mean point of the six home airports, 4 decimals: every globe arc starts here."""
+        origins = [self.catalog.origin(code) for code in self.settings.origins]
+        lat, lon = mean_point((origin.lat, origin.lon) for origin in origins)
+        return {"lat": round_half_up(lat, 4), "lon": round_half_up(lon, 4)}
+
     def global_stats(self) -> dict[str, Any]:
-        routes = self.all_routes()
-        nations = [self.nation_summary(n) for n in self.catalog.nations]
-        min_drop = float(self.settings.alerts.min_drop_pct)
-        with_fares = sum(1 for r in routes if r.fare is not None)
-        verified = sum(1 for r in routes if r.status == "VERIFIED")
+        """``GlobalStats``: the coverage counters of the engine and the picks over all trips."""
+        coverage = self.result.coverage
+        trips = list(self.result.trips.values())
+        verified = [trip for trip in trips if trip.status == "VERIFIED"]
+        min_drop = self.settings.alerts.min_drop_pct
         return {
-            "nations_total": len(nations),
-            "cities_total": len(self.catalog.cities()),
-            "routes_total": len(routes),
-            "routes_with_fares": with_fares,
-            "routes_verified": verified,
-            "routes_warming": sum(1 for r in routes if r.status == "WARMING_UP"),
-            "nations_live": sum(1 for n in nations if n["coverage"] == "LIVE"),
-            "nations_warming": sum(1 for n in nations if n["coverage"] == "WARMING_UP"),
-            "nations_no_data": sum(1 for n in nations if n["coverage"] == "NO_DATA"),
-            "nations_gateway": sum(1 for n in nations if n["is_gateway"]),
+            "nations_total": coverage["nations_total"],
+            "cities_total": coverage["cities_total"],
+            "trips_total": coverage["trips_total"],
+            "trips_with_fares": coverage["trips_with_fares"],
+            "trips_verified": coverage["trips_verified"],
+            "trips_warming": coverage["trips_warming"],
+            "nations_live": coverage["live"],
+            "nations_warming": coverage["warming_up"],
+            "nations_no_data": coverage["no_data"],
+            "nations_gateway": coverage["gateway_mapped"],
             "baseline_maturity_pct": self.result.baseline_maturity_pct,
-            "deals_count": sum(1 for r in routes if r.status == "VERIFIED" and is_deal_tier(r.tier)),
-            "alert_grade_count": sum(
-                1
-                for r in routes
-                if r.status == "VERIFIED"
-                and r.fare is not None
-                and r.fare.window == "strict"
-                and r.drop_pct is not None
-                and r.drop_pct >= min_drop
-            ),
-            "cheapest": route_ref(pick_cheapest(routes), self.catalog),
-            "best_deal": route_ref(pick_best_deal(routes), self.catalog),
+            "deals_count": sum(1 for trip in verified if is_deal_tier(trip.tier)),
+            "alert_grade_count": sum(1 for trip in verified if trip.drop_pct is not None and trip.drop_pct >= min_drop),
+            "cheapest": trip_ref(pick_cheapest(trips), self.catalog),
+            "best_deal": trip_ref(pick_best_deal(trips), self.catalog),
         }
 
     def globe(self) -> dict[str, Any]:
-        points = []
-        arcs = []
+        """``Globe``: one point per catalog city and one arc per trip with a fare, in catalog order."""
+        points: list[dict[str, Any]] = []
+        arcs: list[dict[str, Any]] = []
         for city in self.catalog.cities():
-            routes = self.city_routes[city.code]
-            nation = self.catalog.nation(city.iso2)
+            trips = self.city_trips[city.code]
+            best = self.city_best[city.code]
             points.append(
                 {
                     "city": city.code,
                     "city_name": city.name,
-                    "iso2": nation.iso2,
-                    "nation": nation.name,
+                    "iso2": city.iso2,
+                    "nation": self.catalog.nation(city.iso2).name,
                     "lat": city.lat,
                     "lon": city.lon,
                     "is_gateway": city.is_gateway,
-                    "status": best_status(routes),
-                    "best": route_ref(self.city_best[city.code], self.catalog),
+                    "eligible": list(self.facts[city.code].eligible),
+                    "status": best_status(trips),
+                    "best": trip_ref(best, self.catalog),
                 }
             )
-            arcs.extend(globe_arc(r, is_city_best=self.is_city_best(r)) for r in routes if r.fare is not None)
+            for trip in trips:
+                ref = trip_ref(trip, self.catalog)
+                if ref is not None:
+                    arcs.append({**ref, "is_city_best": trip is best})
         return {"points": points, "arcs": arcs}
 
-    def summary(self, *, generated_at: str) -> dict[str, Any]:
+    def summary(self, *, now: datetime) -> dict[str, Any]:
+        """``SummaryBundle``; ``generated_at`` is ``now``, the start of the run that exports."""
         return {
             "schema_version": BUNDLE_SCHEMA_VERSION,
             "mode": self.mode,
-            "generated_at": generated_at,
-            "settings": self.settings_block(),
-            "origins": self.origins_block(),
+            "generated_at": iso_utc(now),
+            "settings": settings_block(self.settings),
+            "origins": self.origins(),
+            "home": self.home(),
+            "calendar": calendar_block(self.settings, self.result.ctx),
             "stats": self.global_stats(),
-            "nations": [self.nation_summary(n) for n in self.catalog.nations],
+            "nations": [self.nation_summary(nation) for nation in self.catalog.nations],
             "globe": self.globe(),
         }
 
-    # ---- §9.2 ----------------------------------------------------------------------------
-    def route_detail(self, r: ScoredRoute) -> dict[str, Any]:
-        return {
-            **_scores(r),
-            "key": r.key,
-            "origin": r.origin,
-            "city": r.city,
-            "status": r.status,
-            "fare": fare_view(r.fare, self.catalog) if r.fare is not None else None,
-            "baseline": baseline_view(r.baseline),
-            "sample_days": r.sample_days,
-            "required_days": self.settings.history.min_baseline_days,
-            "is_best": self.is_city_best(r),
-            "sparkline": sparkline(r.series, self.run_day, self.settings.history.sparkline_days),
-        }
-
     def city_detail(self, city: City) -> dict[str, Any]:
-        routes = self.city_routes[city.code]
+        """``CityDetail``: one watched city and its trips in slot order."""
+        trips = self.city_trips[city.code]
+        best = self.city_best[city.code]
+        facts = self.facts[city.code]
         return {
             "code": city.code,
             "name": city.name,
@@ -353,25 +429,25 @@ class BundleBuilder:
             "is_gateway": city.is_gateway,
             "gateway_note": city.gateway_note,
             "located_in_iso2": city.located_in_iso2,
-            "status": best_status(routes),
-            "best": route_ref(self.city_best[city.code], self.catalog),
-            "routes": [self.route_detail(r) for r in routes],
+            "distance_km": round_half_up(facts.distance_km, 1),
+            "min_travel_minutes": facts.min_travel_minutes,
+            "eligible": list(facts.eligible),
+            "status": best_status(trips),
+            "best": trip_ref(best, self.catalog),
+            "trips": [trip_detail(trip, self.settings, self.result.run_day, is_best=trip is best) for trip in trips],
         }
 
     def nation_bundle(self, nation: Nation) -> dict[str, Any]:
+        """``NationBundle``: no export timestamp, so an unchanged nation writes the same bytes."""
         return {
             "schema_version": BUNDLE_SCHEMA_VERSION,
             "mode": self.mode,
             "nation": self.nation_summary(nation),
-            "cities": [self.city_detail(c) for c in nation.cities],
+            "cities": [self.city_detail(city) for city in nation.cities],
         }
 
 
-def _city_gateway_note(nation: Nation) -> str | None:
-    return next((c.gateway_note for c in nation.cities if c.is_gateway and c.gateway_note), None)
-
-
-# --------------------------------------------------------------------------- writer
+# ---- writer ----------------------------------------------------------------------------------------------
 def _write(path: Path, obj: Any, expand_keys: tuple[str, ...], budget: int, counts: dict[str, int]) -> None:
     text = dumps_deterministic(obj, expand_keys=expand_keys)
     size = len(text.encode("utf-8"))
@@ -387,16 +463,19 @@ def export_bundles(
     settings: Settings,
     catalog: Catalog,
     result: EngineResult,
-    telemetry_doc: dict[str, Any],
+    telemetry_doc: Mapping[str, Any],
     *,
     out_dir: Path,
     mode: BundleMode,
     now: datetime,
 ) -> dict[str, int]:
-    """Write all web bundles; returns ``{"files_written", "files_unchanged", "files_removed"}``."""
+    """Write every web bundle; returns ``{"files_written", "files_unchanged", "files_removed"}``.
+
+    ``now`` is the start of the run that exports. ``telemetry.json`` gets the bytes that ``save_telemetry``
+    writes for ``telemetry_doc``.
+    """
     web = web_paths(out_dir)
-    run_day = result.run_day or today_utc(now)
-    builder = BundleBuilder(settings, catalog, result, mode=mode, run_day=run_day)
+    builder = BundleBuilder(settings, catalog, result, mode=mode)
     counts = {"files_written": 0, "files_unchanged": 0, "files_removed": 0}
 
     wanted: set[str] = set()
@@ -404,17 +483,13 @@ def export_bundles(
         path = web.nation(nation.iso2)
         wanted.add(path.name)
         _write(path, builder.nation_bundle(nation), ("cities",), NATION_BUDGET_BYTES, counts)
-    _write(web.summary, builder.summary(generated_at=iso_utc(now)), ("nations", "origins"), SUMMARY_BUDGET_BYTES, counts)
-    if telemetry_doc is not None:
-        _write(web.telemetry, telemetry_doc, ("runs",), TELEMETRY_BUDGET_BYTES, counts)
-    else:
-        log.warning("export: no telemetry document; telemetry.json left untouched")
+    _write(web.summary, builder.summary(now=now), ("nations", "origins"), SUMMARY_BUDGET_BYTES, counts)
+    _write(web.telemetry, dict(telemetry_doc), ("runs",), TELEMETRY_BUDGET_BYTES, counts)
 
-    if web.nations_dir.is_dir():
-        for orphan in sorted(web.nations_dir.glob("*.json")):
-            if orphan.name not in wanted:
-                orphan.unlink()
-                counts["files_removed"] += 1
+    for orphan in sorted(web.nations_dir.glob("*.json")):
+        if orphan.name not in wanted:
+            orphan.unlink()
+            counts["files_removed"] += 1
     log.info(
         "export: %d written, %d unchanged, %d removed (%s)",
         counts["files_written"], counts["files_unchanged"], counts["files_removed"], web.root,

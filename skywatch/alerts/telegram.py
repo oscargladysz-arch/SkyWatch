@@ -2,8 +2,8 @@
 
 Flood-limit safe: messages are spaced ``MESSAGE_SPACING_S`` apart through an injectable ``sleep``,
 HTTP 429 honours ``parameters.retry_after`` (or the ``Retry-After`` header), 5xx / network errors
-are retried with a short backoff, and auth errors (401/403/404) stop the batch. The bot token is
-part of the request URL, so it is never logged and never included in error strings.
+are retried with a short backoff, and auth errors (401/403/404) stop the batch. The bot token,
+which is part of the request URL, and the chat id are never logged and never included in error strings.
 """
 
 from __future__ import annotations
@@ -74,7 +74,9 @@ class TelegramSender:
         self._url = f"{base_url.rstrip('/')}/bot{token}/sendMessage"
 
     def _redact(self, text: str) -> str:
-        return text.replace(self._token, "***") if self._token else text
+        for secret in filter(None, (self._token, self._chat_id)):
+            text = text.replace(secret, "***")
+        return text
 
     def _send_one(self, client: httpx.Client, text: str) -> tuple[bool, bool, str | None]:
         """Returns ``(delivered, fatal, error)``; ``fatal`` stops the rest of the batch."""

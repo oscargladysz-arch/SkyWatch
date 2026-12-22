@@ -1,7 +1,7 @@
 [project]
 name = "skywatch"
 version = "1.0.0"
-description = "Zero-cost flight-deal monitoring: 6 US East Coast origins x 167 nations"
+description = "Zero-cost flight-deal monitoring: 6 US East Coast home airports x 119 nations, one city each"
 requires-python = ">=3.12"
 
 [tool.pytest.ini_options]

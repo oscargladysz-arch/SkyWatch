@@ -1,9 +1,9 @@
 import { RotateCw } from 'lucide-react'
-import type { OriginCode } from '../../types/bundles'
+import { useId } from 'react'
+import type { TripType } from '../../types/bundles'
 import { GRADIENT_STOPS, NO_DATA_COLOR, WARMING_COLOR } from '../../lib/colors'
 import type { ColorMode } from '../../lib/deals'
-import { MINUS } from '../../lib/format'
-import type { OriginFilter } from '../../lib/globeData'
+import type { TripFilter } from '../../lib/globeData'
 import { cx } from '../../lib/status'
 
 /** Single-choice segmented control built on native radio inputs (arrow keys work natively). */
@@ -33,7 +33,7 @@ function RadioGroup<T extends string>({
             title={o.title}
             className={cx(
               'radio-pill relative cursor-pointer rounded-full border leading-none whitespace-nowrap transition-colors',
-              size === 'xs' ? 'px-2 py-1 text-2xs' : 'num px-2.5 py-1.5 text-2xs font-bold',
+              size === 'xs' ? 'px-2 py-1 text-2xs' : 'px-2.5 py-1.5 text-2xs font-bold',
               checked ? 'border-select bg-select/15 text-select' : 'border-line-strong bg-obsidian/70 text-ink-2 hover:text-ink',
             )}
           >
@@ -53,33 +53,42 @@ function RadioGroup<T extends string>({
   )
 }
 
-export function OriginPills({
-  origins,
+/** "All trips" plus one pill per trip type with an active slot, labelled from the bundle (§10.5). */
+export function TripTypePills({
+  tripTypes,
   value,
   onChange,
 }: {
-  origins: readonly { iata: OriginCode; short_name: string }[]
-  value: OriginFilter
-  onChange: (v: OriginFilter) => void
+  tripTypes: readonly { trip: TripType; label: string }[]
+  value: TripFilter
+  onChange: (v: TripFilter) => void
 }) {
-  const options: Array<{ value: OriginFilter; label: string; title?: string }> = [
-    { value: 'ALL', label: 'ALL', title: 'All six airports: best deal per city' },
-    ...origins.map((o) => ({ value: o.iata as OriginFilter, label: o.iata, title: o.short_name })),
+  const options: Array<{ value: TripFilter; label: string }> = [
+    { value: 'all', label: 'All trips' },
+    ...tripTypes.map((t) => ({ value: t.trip, label: t.label })),
   ]
-  return <RadioGroup label="Origin airport" name="origin-filter" value={value} options={options} onChange={onChange} />
+  return <RadioGroup<TripFilter> label="Trip type" name="trip-filter" value={value} options={options} onChange={onChange} />
 }
 
 export function ModeToggle({ value, onChange }: { value: ColorMode; onChange: (v: ColorMode) => void }) {
   return (
     <RadioGroup<ColorMode>
-      label="Route coloring"
+      label="Color by"
       name="color-mode"
       size="xs"
       value={value}
       onChange={onChange}
       options={[
-        { value: 'strict', label: 'Historical Deals (Strict)', title: 'Only routes with 7+ days of history are scored; warming routes stay muted' },
-        { value: 'preview', label: 'Warmup Preview', title: 'Warming routes colored by their provisional value score' },
+        {
+          value: 'deal',
+          label: 'Deal score',
+          title: 'Colors each trip that has a deal score by its price against its usual price. Trips that are still warming up are cyan.',
+        },
+        {
+          value: 'preview',
+          label: 'Preview score',
+          title: 'Colors every trip with a price by its preview score, which compares its price per kilometre with similar trips.',
+        },
       ]}
     />
   )
@@ -109,9 +118,9 @@ export function AutoRotateSwitch({ checked, onChange, disabled }: { checked: boo
 }
 
 export function DealSlider({ value, onChange }: { value: number; onChange: (v: number) => void }) {
-  const text = value === 0 ? 'All flights' : `Deals ≥ ${value}% below median`
+  const text = value === 0 ? 'All prices' : `Deals at least ${value}% below usual`
   return (
-    <label className="flex min-w-0 items-center gap-2 text-2xs text-ink-2">
+    <label className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-ink-2">
       <span className="shrink-0">Deal filter</span>
       <input
         type="range"
@@ -123,39 +132,53 @@ export function DealSlider({ value, onChange }: { value: number; onChange: (v: n
         aria-valuetext={text}
         className="w-28 min-w-0"
       />
-      <span className="num w-[9.5rem] shrink-0 text-ink">{text}</span>
+      <span className="text-ink sm:min-w-[11.5rem] sm:shrink-0">{text}</span>
     </label>
   )
 }
 
-// Price delta d (−40..+40) maps to deal_score s = 50 − 1.25·d, so x% = 100 − s.
+// The bar runs from score 100 on the left to score 0 on the right, so x% = 100 − score.
 const LEGEND_GRADIENT = `linear-gradient(to right, ${[...GRADIENT_STOPS]
   .reverse()
   .map(([s, c]) => `${c} ${(100 - s).toFixed(3)}%`)
   .join(', ')})`
-const TIER_TICKS = [12.5, 31.25, 43.75, 56.25, 75] // drop 30 / 15 / 5 / −5 / −20
+// The drop thresholds of the tiers (§7.4), from STEAL down to OVERPRICED.
+const TIER_DROPS = [30, 15, 5, -5, -20]
 
-export function ColorLegend({ mode }: { mode: ColorMode }) {
+export function ColorLegend({ mode, clampPct }: { mode: ColorMode; clampPct: number }) {
+  const deal = mode === 'deal'
+  const caption = deal
+    ? "Color: the price against the trip's usual price"
+    : 'Color: the preview score, the price per kilometre against similar trips'
+  // deal_score = 50 + drop × 50 / clamp, so a drop d sits at x% = 50 − d × 50 / clamp.
+  const ticks = deal ? TIER_DROPS.map((d) => Math.min(100, Math.max(0, 50 - (d * 50) / clampPct))) : []
+  const ends = deal ? [`${clampPct}% below usual`, 'Usual', `${clampPct}% above usual`] : ['Score 100', 'Score 50', 'Score 0']
+  const captionId = useId()
   return (
-    <figure className="min-w-0" aria-label="Color scale: price versus each route's own prior median">
-      <div className="relative h-2 w-64 max-w-full rounded-full" style={{ background: LEGEND_GRADIENT }}>
-        {TIER_TICKS.map((x) => (
-          <span key={x} aria-hidden className="absolute -top-0.5 h-3 w-px bg-obsidian/80" style={{ left: `${x}%` }} />
+    <figure aria-labelledby={captionId} className="w-64 max-w-full min-w-0">
+      <figcaption id={captionId} className="mb-1.5 text-2xs text-ink-2">
+        {caption}
+      </figcaption>
+      <div aria-hidden className="relative h-2 w-full rounded-full" style={{ background: LEGEND_GRADIENT }}>
+        {ticks.map((x) => (
+          <span key={x} className="absolute -top-0.5 h-3 w-px bg-obsidian/80" style={{ left: `${x}%` }} />
         ))}
       </div>
-      <figcaption className="num mt-1 flex w-64 max-w-full justify-between gap-2 text-2xs whitespace-nowrap text-ink-2">
-        <span>{MINUS}40% Steal</span>
-        <span>0% Median</span>
-        <span>+40% Overpriced</span>
-      </figcaption>
+      <div className="num mt-1 flex justify-between gap-2 text-2xs whitespace-nowrap text-ink-2">
+        {ends.map((e) => (
+          <span key={e}>{e}</span>
+        ))}
+      </div>
       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-ink-2">
-        <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="h-0.5 w-3 rounded" style={{ background: WARMING_COLOR, opacity: mode === 'strict' ? 0.7 : 1 }} />
-          {mode === 'strict' ? 'Warming up' : 'Warming up: provisional value'}
-        </span>
+        {deal && (
+          <span className="inline-flex items-center gap-1.5">
+            <span aria-hidden className="h-0.5 w-3 rounded" style={{ background: WARMING_COLOR }} />
+            Warming up
+          </span>
+        )}
         <span className="inline-flex items-center gap-1.5">
           <span aria-hidden className="size-1.5 rounded-full" style={{ background: NO_DATA_COLOR }} />
-          No data
+          No price
         </span>
       </div>
     </figure>

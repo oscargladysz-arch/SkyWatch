@@ -16,9 +16,9 @@ export const TIER_COLORS: Readonly<Record<DealTier, string>> = {
   OVERPRICED: '#EF4444',
 }
 
-/** Muted color for WARMING_UP routes (strict mode). */
+/** Muted color for warming-up trips. */
 export const WARMING_COLOR = '#22D3EE'
-/** Slate for routes / nations without any current fare. */
+/** Slate for trips and nations without a current price. */
 export const NO_DATA_COLOR = '#475569'
 
 /** (deal_score, hex). Stops sit at tier midpoints so tier centres match tier colors exactly. */
@@ -26,7 +26,7 @@ export const GRADIENT_STOPS: ReadonlyArray<readonly [number, string]> = [
   [0.0, '#EF4444'],
   [12.5, '#EF4444'], // drop -30%   OVERPRICED centre
   [34.375, '#FB923C'], // drop -12.5% ABOVE_AVG centre
-  [50.0, '#FBBF24'], // drop 0%     TYPICAL centre (at median)
+  [50.0, '#FBBF24'], // drop 0%     TYPICAL centre (at the usual price)
   [62.5, '#A3E635'], // drop +10%   GOOD_DEAL centre
   [78.125, '#4ADE80'], // drop +22.5% GREAT_DEAL centre
   [93.75, '#00E676'], // drop +35%   STEAL
@@ -35,16 +35,6 @@ export const GRADIENT_STOPS: ReadonlyArray<readonly [number, string]> = [
 
 /** deal_score = 100 at >= +40% drop, 0 at <= -40% (settings.scoring.clamp_pct). */
 export const CLAMP_PCT = 40
-
-/** Ordered tier thresholds (§7.4), applied top to bottom on the 1-dp rounded drop_pct. */
-export const TIER_ORDER: readonly DealTier[] = [
-  'STEAL',
-  'GREAT_DEAL',
-  'GOOD_DEAL',
-  'TYPICAL',
-  'ABOVE_AVG',
-  'OVERPRICED',
-]
 
 export const TIER_LABELS: Readonly<Record<DealTier, string>> = {
   STEAL: 'Steal',
@@ -55,7 +45,7 @@ export const TIER_LABELS: Readonly<Record<DealTier, string>> = {
   OVERPRICED: 'Overpriced',
 }
 
-/** Tiers counted as "deals" (stats.deals_count, directory "Deals Only"). */
+/** Tiers counted as deals (stats.deals_count, the directory's "Deals only"). */
 export const DEAL_TIERS: ReadonlySet<DealTier> = new Set<DealTier>(['STEAL', 'GREAT_DEAL', 'GOOD_DEAL'])
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -63,7 +53,7 @@ function hexToRgb(hex: string): [number, number, number] {
   return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]
 }
 
-function roundHalfUp(x: number): number {
+function roundChannel(x: number): number {
   return Math.floor(x + 0.5)
 }
 
@@ -81,9 +71,9 @@ export function scoreColor(dealScore: number): string {
       const t = s1 === s0 ? 0 : (s - s0) / (s1 - s0)
       const [r0, g0, b0] = hexToRgb(c0)
       const [r1, g1, b1] = hexToRgb(c1)
-      const r = roundHalfUp(r0 + (r1 - r0) * t)
-      const g = roundHalfUp(g0 + (g1 - g0) * t)
-      const b = roundHalfUp(b0 + (b1 - b0) * t)
+      const r = roundChannel(r0 + (r1 - r0) * t)
+      const g = roundChannel(g0 + (g1 - g0) * t)
+      const b = roundChannel(b0 + (b1 - b0) * t)
       return `#${toHex2(r)}${toHex2(g)}${toHex2(b)}`
     }
   }
@@ -91,24 +81,38 @@ export function scoreColor(dealScore: number): string {
 }
 
 /**
- * Python's round(x, 1) for display-safe values. Python rounds half-to-even on the
- * exact binary value; scaling by 10 and checking the exact half reproduces that for
- * the 1-dp scores used here.
+ * Round half away from zero to `digits` decimals on the shortest decimal string of x (String(x)), as
+ * skywatch.scoring.round_half_up does on repr(x). The binary value of 0.15 lies just below the half,
+ * and this still gives 0.2, like Python's Decimal.
  */
-export function round1(x: number): number {
-  const scaled = x * 10
-  const floor = Math.floor(scaled)
-  const diff = scaled - floor
-  let r: number
-  if (diff > 0.5) r = floor + 1
-  else if (diff < 0.5) r = floor
-  else r = floor % 2 === 0 ? floor : floor + 1
-  return r / 10
+function roundHalfUp(x: number, digits: number): number {
+  if (!Number.isFinite(x) || x === 0) return x
+  const [mantissa, exponent = '0'] = String(Math.abs(x)).split('e')
+  const [whole, fraction = ''] = mantissa.split('.')
+  const all = whole + fraction
+  const keep = whole.length + Number(exponent) + digits
+  if (keep < 0) return x < 0 ? -0 : 0
+  const kept = BigInt(all.slice(0, keep).padEnd(keep, '0') || '0') + (all.charAt(keep) >= '5' ? 1n : 0n)
+  const scaled = kept.toString().padStart(digits + 1, '0')
+  const value = Number(`${scaled.slice(0, scaled.length - digits)}.${scaled.slice(scaled.length - digits)}`)
+  return x < 0 ? -value : value
 }
 
-/** deal_score = round(clamp(50 + drop_pct * 50 / clamp_pct, 0, 100), 1) (§7.4). */
+/** Round half away from zero to one decimal (skywatch.scoring.round_half_up): 0.25 gives 0.3, -0.25 gives -0.3. */
+export function round1(x: number): number {
+  return roundHalfUp(x, 1)
+}
+
+/**
+ * deal_score = round(clamp(50 + drop_pct * 50 / clamp_pct, 0, 100), 1) (§7.4) for a drop_pct with one decimal (§9.4).
+ * It computes in integer tenths, as skywatch.scoring.deal_score computes on exact decimals: the float form lands just
+ * below the tie for some drops (-38.2 gives 2.2499...), where the exact value 2.25 rounds up to 2.3.
+ */
 export function dealScore(dropPct: number, clampPct: number = CLAMP_PCT): number {
-  return round1(Math.min(100, Math.max(0, 50 + (dropPct * 50) / clampPct)))
+  const k = Math.round(dropPct * 10)
+  const c = Math.round(clampPct * 10)
+  const tenths = Math.floor((1000 * c + 1000 * k + c) / (2 * c))
+  return Math.min(1000, Math.max(0, tenths)) / 10
 }
 
 /** Tier for a (1-dp rounded) drop_pct (§7.4 thresholds, applied in order). */
@@ -119,11 +123,6 @@ export function classifyTier(dropPct: number): DealTier {
   if (dropPct > -5) return 'TYPICAL'
   if (dropPct > -20) return 'ABOVE_AVG'
   return 'OVERPRICED'
-}
-
-/** Gradient color for a drop percentage (convenience: dealScore -> scoreColor). */
-export function dropColor(dropPct: number, clampPct: number = CLAMP_PCT): string {
-  return scoreColor(dealScore(dropPct, clampPct))
 }
 
 /** '#RRGGBB' + alpha -> 'rgba(r,g,b,a)'; used for globe arcs and muted states. */
