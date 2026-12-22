@@ -213,8 +213,12 @@ describe('App', () => {
     await user.click(screen.getByRole('button', { name: 'Refresh data now' }))
     expect(await screen.findByText('The data format changed. Reload the page.')).toBeInTheDocument()
     expect(screen.queryByText('Refresh failed; showing the previous data.')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument()
     expect(screen.getByTestId(firstRow)).toBeInTheDocument()
+    const reload = vi.fn<() => void>()
+    vi.stubGlobal('location', { ...window.location, reload })
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    expect(reload).toHaveBeenCalledOnce()
+    vi.unstubAllGlobals()
 
     mockFetch()
     await user.click(screen.getByRole('button', { name: 'Refresh data now' }))

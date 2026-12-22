@@ -13,7 +13,6 @@ import { activeTripTypes } from './lib/deals'
 import { DEFAULT_QUERY, type DirectoryQuery } from './lib/directory'
 import { formatUtc, plural } from './lib/format'
 import { useMediaQuery } from './lib/hooks'
-import { reloadPage } from './lib/page'
 import { type Route, type View, useHashRoute } from './lib/router'
 import { cx } from './lib/status'
 
@@ -49,7 +48,7 @@ function RefreshNotice({ error }: { error: DataError }) {
         <span>The data format changed. Reload the page.</span>
         <button
           type="button"
-          onClick={reloadPage}
+          onClick={() => window.location.reload()}
           className="rounded border border-caution/50 px-1.5 py-0.5 text-ink hover:border-caution"
         >
           Reload
@@ -209,7 +208,7 @@ export default function App() {
                 <LoadError
                   title="Could not load Telemetry & Health"
                   error="This view failed to load. The other views keep working."
-                  onRetry={reloadPage}
+                  onRetry={() => window.location.reload()}
                 />
               )}
             >

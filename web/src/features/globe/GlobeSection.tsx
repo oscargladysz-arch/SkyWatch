@@ -7,7 +7,6 @@ import { type ColorMode, activeTripTypes, tripColor } from '../../lib/deals'
 import { formatAge, formatUsd, plural } from '../../lib/format'
 import { type PointView, type TripFilter, arcsByCity, isTripFilter, pointView, selectArcs } from '../../lib/globeData'
 import { useElementSize, useNow, usePrefersReducedMotion, useStoredState } from '../../lib/hooks'
-import { reloadPage } from '../../lib/page'
 import { hasWebGL } from '../../lib/webgl'
 import type { ArcDatum, CityDatum, FlyTarget, HomeDatum, PointDatum } from './DealGlobe'
 import { AutoRotateSwitch, ColorLegend, DealSlider, ModeToggle, TripTypePills } from './GlobeControls'
@@ -105,18 +104,20 @@ function BestDeals({ deals, empty, tripLabel, requiredDays, minDrop, onShowAllPr
 function GlobeFallback({ title, detail, children, onRetry }: { title: string; detail: string; children: ReactNode; onRetry?: () => void }) {
   // The controls lie over the top and the bottom of this box, in more rows the narrower it is.
   return (
-    <div className="absolute inset-0 grid place-items-center overflow-y-auto px-6 pt-32 pb-44 md:pt-40 md:pb-52" data-testid="deal-globe-fallback">
-      <div className="w-full max-w-md space-y-3">
-        <p className="flex items-center gap-2 text-sm font-bold text-ink">
-          <Globe2 aria-hidden className="size-4 text-ink-3" /> {title}
-        </p>
-        <p className="text-xs text-ink-2">{detail}</p>
-        {onRetry && (
-          <button type="button" onClick={onRetry} className="inline-flex items-center gap-1.5 rounded border border-line-strong px-2 py-1 text-xs text-ink hover:border-ink-3">
-            <RotateCw aria-hidden className="size-3.5" /> Try the globe again
-          </button>
-        )}
-        <div className="rounded-md border border-line bg-panel/80 p-3">{children}</div>
+    <div className="@container absolute inset-0">
+      <div className="absolute inset-0 grid place-items-center overflow-y-auto px-6 pt-40 pb-44 @3xl:pt-20 @3xl:pb-28" data-testid="deal-globe-fallback">
+        <div className="w-full max-w-md space-y-3">
+          <p className="flex items-center gap-2 text-sm font-bold text-ink">
+            <Globe2 aria-hidden className="size-4 text-ink-3" /> {title}
+          </p>
+          <p className="text-xs text-ink-2">{detail}</p>
+          {onRetry && (
+            <button type="button" onClick={onRetry} className="inline-flex items-center gap-1.5 rounded border border-line-strong px-2 py-1 text-xs text-ink hover:border-ink-3">
+              <RotateCw aria-hidden className="size-3.5" /> Try the globe again
+            </button>
+          )}
+          <div className="rounded-md border border-line bg-panel/80 p-3">{children}</div>
+        </div>
       </div>
     </div>
   )
@@ -232,7 +233,7 @@ export function GlobeSection({ summary, selectedNation, selectedCity, onSelectCi
               <GlobeFallback
                 title="The 3D globe stopped"
                 detail="The globe failed to load or lost its WebGL context. The directory and the nation pages keep working."
-                onRetry={reloadPage}
+                onRetry={() => window.location.reload()}
               >
                 {bestDealsList}
               </GlobeFallback>

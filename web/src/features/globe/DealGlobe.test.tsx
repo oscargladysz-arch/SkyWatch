@@ -5,13 +5,11 @@ import type { GlobeArc } from '../../types/bundles'
 import { globeCanvas, lastGlobePropsRef, lastViewRef } from '../../test/globeMock'
 import { loadSummary } from '../../test/fixtures'
 import { type PointView, type TripFilter, arcsByCity, pointView, selectArcs } from '../../lib/globeData'
-import { reloadPage } from '../../lib/page'
 import DealGlobe, { type ArcDatum, type CityDatum, type HomeDatum, type PointDatum } from './DealGlobe'
 import { GlobeSection } from './GlobeSection'
 
 // jsdom has no WebGL; the globe itself is the recording mock of src/test/globeMock.tsx.
 vi.mock('../../lib/webgl', () => ({ hasWebGL: () => true }))
-vi.mock('../../lib/page', () => ({ reloadPage: vi.fn<() => void>() }))
 
 const summary = loadSummary()
 const cityIndex = new Map(summary.globe.points.map((p) => [p.city, p]))
@@ -28,6 +26,7 @@ describe('GlobeSection feeds the globe', () => {
   })
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   async function renderSection(selectedCity: string | null = null, selectedNation: string | null = null) {
@@ -131,8 +130,10 @@ describe('GlobeSection feeds the globe', () => {
     expect(screen.queryByTestId('globe-mock')).not.toBeInTheDocument()
     expect(within(fallback).getByText('The 3D globe stopped')).toBeInTheDocument()
     expect(within(fallback).getByRole('heading', { name: 'Best deals' })).toBeInTheDocument()
+    const reload = vi.fn<() => void>()
+    vi.stubGlobal('location', { reload })
     await userEvent.click(within(fallback).getByRole('button', { name: 'Try the globe again' }))
-    expect(reloadPage).toHaveBeenCalledOnce()
+    expect(reload).toHaveBeenCalledOnce()
   })
 })
 
