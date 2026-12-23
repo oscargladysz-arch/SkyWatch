@@ -15,7 +15,7 @@ dashboard on GitHub Pages.
 
 | Trip type | Days, from leaving home to being back home | Longest travel time, with layovers | Cities |
 |---|---|---|---|
-| Long weekend | Thursday to Sunday (4 days), all year | 6 h out, 6 h 45 min back | 15 |
+| Long weekend | Thursday to Sunday (4 days), until July 16, 2027 | 6 h out, 6 h 45 min back | 15 |
 | Break, 8+ days | 8 to 10 days inside a break | 10 h out, 10 h 45 min back | 55 |
 | Break, 11+ days | 11 to 21 days inside a break | 24 h out, 24 h back | 119 |
 

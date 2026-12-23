@@ -198,6 +198,12 @@ def test_every_trip_type_can_be_switched_off_on_its_own() -> None:
         assert [other for other in names if not rules.enabled(other)] == [name]
 
 
+def test_the_last_day_of_the_long_weekends_is_a_date_or_none() -> None:
+    assert settings("trips.long_weekend.enabled", True).trips.long_weekend.last_day is None
+    for value, day in ((D("2027-07-16"), D("2027-07-16")), ("2027-07-16", D("2027-07-16")), (None, None)):
+        assert settings("trips.long_weekend.last_day", value).trips.long_weekend.last_day == day
+
+
 def test_depart_weekday_is_read_as_a_value_of_date_weekday() -> None:
     week = {"MON": "2027-05-31", "TUE": "2027-06-01", "WED": "2027-06-02", "THU": "2027-06-03", "FRI": "2027-06-04"}
     for name, day in {**week, "SAT": "2027-06-05", "SUN": "2027-06-06"}.items():
@@ -355,6 +361,7 @@ REFUSED: dict[str, list[Any]] = {
     "trips.long_weekend.nights": [0, -1, 3.0, None],
     "trips.long_weekend.max_travel_minutes": [0, -5, 360.5],
     "trips.long_weekend.return_slack_minutes": [-1, 4.5, None],
+    "trips.long_weekend.last_day": ["2027-06-31", "July 16", 2027, True, datetime(2027, 7, 16, 12)],
     "trips.break_8.max_travel_minutes": [0, 600.5],
     "trips.break_8.return_slack_minutes": [-1, "0", None],
     "trips.break_8": [[8, 10], 8],

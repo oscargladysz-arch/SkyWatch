@@ -35,7 +35,7 @@ _BREAK_TYPES: tuple[TripType, ...] = ("break_8", "break_11")
 _DATE_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CALENDAR_KEYS = ("name", "note", "class_weekdays", "terms", "breaks", "blackouts")
 _WINDOW_KEYS = ("id", "name", "first_day", "last_day")
-_LONG_WEEKEND_KEYS = ("enabled", "depart_weekday", "nights", "max_travel_minutes", "return_slack_minutes")
+_LONG_WEEKEND_KEYS = ("enabled", "depart_weekday", "nights", "max_travel_minutes", "return_slack_minutes", "last_day")
 _BREAK_KEYS = ("enabled", "days_min", "days_max", "max_travel_minutes", "return_slack_minutes")
 
 
@@ -101,6 +101,7 @@ class LongWeekendRule:
     nights: int = 3
     max_travel_minutes: int | None = 360
     return_slack_minutes: int | None = None  # None: that of TripRules
+    last_day: date | None = None  # every long weekend is back home by this day; None: there is no last one
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,6 +318,8 @@ def _parse_long_weekend(value: Any, default: LongWeekendRule) -> LongWeekendRule
         values["max_travel_minutes"] = _limit(raw["max_travel_minutes"], f"{key}.max_travel_minutes")
     if "return_slack_minutes" in raw:
         values["return_slack_minutes"] = _slack(raw["return_slack_minutes"], f"{key}.return_slack_minutes")
+    if raw.get("last_day") is not None:
+        values["last_day"] = _day(raw["last_day"], f"{key}.last_day")
     rule = replace(default, **values)
     if not 1 <= rule.nights <= 6:
         raise ValueError(f"{key}.nights must be between 1 and 6")
@@ -459,6 +462,8 @@ def is_option(slot: Slot, depart: date, ret: date, ctx: TripContext) -> bool:
         return False
     if slot.trip_type == "long_weekend":
         lw = ctx.rules.long_weekend
+        if lw.last_day is not None and ret > lw.last_day:
+            return False
         return depart.weekday() == lw.depart_weekday and ret == depart + timedelta(days=lw.nights)
     window = _window(slot, ctx)
     rule = _break_rule(ctx.rules, slot.trip_type)
@@ -604,6 +609,8 @@ def trip_query(origins: Sequence[str], airports: Sequence[str], slot: Slot, self
     if slot.trip_type == "long_weekend":
         lw = rules.long_weekend
         dates: list[object] = [lw.depart_weekday, lw.nights]
+        if lw.last_day is not None:  # without one the fingerprint stays as it was before this rule existed
+            dates.append(lw.last_day.isoformat())
         blackouts = calendar.blackouts
     else:
         window, rule = _window(slot, ctx), _break_rule(rules, slot.trip_type)

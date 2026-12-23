@@ -225,6 +225,30 @@ def test_the_long_weekend_options_are_all_thursdays_outside_the_blackouts() -> N
     assert [depart for depart, _ in options] == [d for d in thursdays if d not in BLACKOUT_THURSDAYS]
 
 
+@pytest.mark.parametrize(
+    ("last_day", "newest"),
+    [
+        ("2027-07-11", "2027-07-08"),  # back home on the last day
+        ("2027-07-10", "2027-07-01"),
+        ("2027-07-16", "2027-07-08"),  # the next one would end on July 18
+    ],
+)
+def test_every_long_weekend_is_back_home_by_the_last_day_of_the_rule(last_day: str, newest: str) -> None:
+    ctx = context({"trips": {"long_weekend": {"last_day": last_day}}})
+    options = slot_options(SLOTS[WEEKEND], ctx)
+    assert options == tuple(o for o in slot_options(SLOTS[WEEKEND], CTX) if o[0] <= D(newest))
+    assert options[-1][0] == D(newest)
+    for name in SLOT_IDS[1:]:
+        assert slot_options(SLOTS[name], ctx) == slot_options(SLOTS[name], CTX)
+
+
+def test_the_long_weekends_end_with_the_last_one_that_can_still_begin() -> None:
+    rule = {"trips": {"long_weekend": {"last_day": "2027-07-16"}}}
+    assert SLOTS[WEEKEND] in active_slots(context(rule, today="2027-07-07"))
+    assert SLOTS[WEEKEND] not in active_slots(context(rule, today="2027-07-08"))
+    assert SLOTS[WEEKEND] in active_slots(context(today="2027-07-08"))
+
+
 def test_the_options_of_spring_break_shrink_as_the_days_pass() -> None:
     march = [("04", "11"), ("04", "12"), ("04", "13"), ("05", "12"), ("05", "13"), ("05", "14")]
     march += [("06", "13"), ("06", "14"), ("07", "14")]
@@ -248,6 +272,7 @@ def reference_options(slot: Slot, ctx: TripContext) -> list[tuple[date, date]]:
             if slot.trip_type == "long_weekend":
                 weekend = ctx.rules.long_weekend
                 fits = depart.weekday() == weekend.depart_weekday and len(trip) == weekend.nights + 1
+                fits = fits and (weekend.last_day is None or ret <= weekend.last_day)
             else:
                 rule = ctx.rules.break_8 if slot.trip_type == "break_8" else ctx.rules.break_11
                 window = next(b for b in ctx.calendar.breaks if b.id == slot.break_id)
@@ -260,7 +285,7 @@ def reference_options(slot: Slot, ctx: TripContext) -> list[tuple[date, date]]:
 
 def test_the_options_agree_with_a_check_day_by_day_for_random_calendars() -> None:
     total = 0
-    for seed in range(40):
+    for seed in range(100):
         rng = random.Random(seed)
 
         def window(name: str, longest: int) -> Window:
@@ -269,8 +294,9 @@ def test_the_options_agree_with_a_check_day_by_day_for_random_calendars() -> Non
 
         blackouts = tuple(window(f"closed-{n}", 4) for n in range(rng.randrange(4)))
         shortest = rng.randrange(1, 9)
+        last_day = rng.choice([None, TODAY + timedelta(days=rng.randrange(45))])
         rules = TripRules(
-            long_weekend=LongWeekendRule(True, rng.randrange(7), rng.randrange(1, 7), 360),
+            long_weekend=LongWeekendRule(True, rng.randrange(7), rng.randrange(1, 7), 360, last_day=last_day),
             break_8=BreakRule(True, shortest, shortest + rng.randrange(4), 600),
             break_11=BreakRule(True, shortest + 2, shortest + 2 + rng.randrange(9), None),
         )
@@ -742,6 +768,8 @@ def test_the_queries_of_the_tests_settings_stay_as_they_are() -> None:
         ({"trips": {"first_day_from_hour": 6}}, SLOT_IDS),
         ({"trips": {"long_weekend": {"depart_weekday": "FRI"}}}, (WEEKEND,)),
         ({"trips": {"long_weekend": {"nights": 4}}}, (WEEKEND,)),
+        ({"trips": {"long_weekend": {"last_day": "2027-07-16"}}}, (WEEKEND,)),
+        ({"trips": {"long_weekend": {"last_day": None}}}, ()),  # as without the key
         # The flight home of a long weekend may still take 405 minutes, the flight out 15 more than now.
         ({"trips": {"return_slack_minutes": 30, "long_weekend": {"max_travel_minutes": 375}}}, (WEEKEND, *BREAK_8)),
         ({"trips": {"break_8": {"max_travel_minutes": 601}}}, BREAK_8),

@@ -47,7 +47,7 @@ calendar:
 # Trip types. Days run from home to home: from the day of the first take-off to the day of the last landing, both
 # included. max_travel_minutes limits the total travel time of one direction, layovers included; null = no limit.
 # The flight home gets return_slack_minutes more, the number of the trip type if it has one. A long weekend leaves on
-# depart_weekday and is back home `nights` days later.
+# depart_weekday and is back home `nights` days later, on last_day at the latest (null = there is no last one).
 # Another rule (dates, hours, limits, home areas, blackouts) starts the trips it concerns again, without their stored
 # prices and history (SETUP.md §9).
 trips:
@@ -58,7 +58,7 @@ trips:
   # Another hour for some home airports when that first day has classes: the last class ends at 2 PM in Washington,
   # then come the way to the airport and the check-in. An airport that is not listed keeps first_day_from_hour.
   class_day_from_hour: {IAD: 17, BWI: 17, DCA: 16}
-  long_weekend: {enabled: true, depart_weekday: THU, nights: 3, max_travel_minutes: 360}
+  long_weekend: {enabled: true, depart_weekday: THU, nights: 3, max_travel_minutes: 360, last_day: 2027-07-16}
   break_8:      {enabled: true, days_min: 8,  days_max: 10, max_travel_minutes: 600}
   break_11:     {enabled: true, days_min: 11, days_max: 21, max_travel_minutes: 1440, return_slack_minutes: 0}
 

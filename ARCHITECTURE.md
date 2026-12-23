@@ -146,7 +146,7 @@ State files and bundles name their mode. A run refuses state of another mode, an
 | `home_areas` | Where a trip may start and end. | Every home airport in exactly one area. |
 | `search` | The range of days: departure at least `min_lead_days` after today, return at most `horizon_days` after it. | `currency` is `usd`. `market` is the two-letter country of the Google Flights links. |
 | `calendar` | The weekdays and the terms with classes, breaks, blackouts and a note for the dashboard. | Ids of lower-case letters, digits and hyphens, unique per list. Breaks do not overlap. |
-| `trips` | Weekday, lengths, travel-time limits (null = none), the extra time for the way home, first hours of the first day (§5.2). | 1 to 6 nights, `days_min` not above `days_max`, hours 0 to 23. `class_day_from_hour` names home airports only. |
+| `trips` | Weekday, lengths, the last day of the long weekends (null = none), travel-time limits (null = none), the extra time for the way home, first hours of the first day (§5.2). | 1 to 6 nights, `days_min` not above `days_max`, hours 0 to 23. `class_day_from_hour` names home airports only. |
 | `kiwi` | Whether and how the source is asked (§5.6), and which cities may need a self-transfer. | `self_transfer` holds city codes of the registry. `user_agent` is plain ASCII, because it goes into a header. |
 | `state`, `history` | How long an answer counts, how many days of prices are kept, and how many a deal score needs. | `window_days` above `min_baseline_days`. |
 | `scoring`, `alerts` | The drop that scores 100 (§7.4); when a deal is sent, and when again (§8). | The ledger keeps an alert at least as long as the cooldown lasts. |
@@ -154,7 +154,7 @@ State files and bundles name their mode. A run refuses state of another mode, an
 
 The tests run on a copy of their own, so a new break or limit fails none of them; §14 says what they check in this file.
 
-**A changed rule starts trips again.** The query of a trip (§5.1) covers all that decides which offers fit: home areas, airports of the city, break dates, blackouts, weekday, lengths, limits, first hours, class days, range of days and self-transfer. When it changes, the trip loses its stored offers and its price history, because prices found under different rules cannot be compared. A new id for a break does the same to its trips. Names, search budgets, scoring and alert settings start no trip again.
+**A changed rule starts trips again.** The query of a trip (§5.1) covers all that decides which offers fit: home areas, airports of the city, break dates, blackouts, weekday, lengths, last day of the long weekends, limits, first hours, class days, range of days and self-transfer. When it changes, the trip loses its stored offers and its price history, because prices found under different rules cannot be compared. A new id for a break does the same to its trips. Names, search budgets, scoring and alert settings start no trip again.
 
 ### 3.1 Environment variables
 
@@ -205,17 +205,17 @@ Dates run from home to home. A trip starts on the local day of the first take-of
 
 | Type | Slot | Days | Limit out / back |
 |---|---|---|---|
-| `long_weekend` | `long_weekend`, one for the whole year | leaves on Thursday, is back 3 days later | 360 / 405 min |
+| `long_weekend` | `long_weekend`, one for the whole year | leaves on Thursday, is back 3 days later, by `trips.long_weekend.last_day` | 360 / 405 min |
 | `break_8` | `break_8@{break}`, one per break | 8 to 10 days inside the break | 600 / 645 min |
 | `break_11` | `break_11@{break}`, one per break | 11 to 21 days inside the break | 1440 / 1440 min |
 
-A pair of days that follows this rule is an **option** of the slot if it also leaves on or after today + `min_lead_days`, is back on or before today + `horizon_days`, and touches no blackout. Today is the UTC date on which the run started. A slot exists when its type is enabled and its break has at least `days_min` days, and only slots with an option today have trips. In slot order the long weekend comes first, then `break_8` and `break_11` of each break, by date.
+A pair of days that follows this rule is an **option** of the slot if it also leaves on or after today + `min_lead_days`, is back on or before today + `horizon_days`, and touches no blackout. Today is the UTC date on which the run started. A slot exists when its type is enabled and its break has at least `days_min` days, and only slots with an option today have trips. When no slot has one, a run has nothing to search until the calendar gets a new break. In slot order the long weekend comes first, then `break_8` and `break_11` of each break, by date.
 
-A city gets a type of trip only when the fastest conceivable flight stays within the limit out. That time is `60 × (km / 900 + 0.4)` minutes for the great-circle distance to the nearest home airport. On 2026-12-22 this made 363 trips to 119 cities:
+A city gets a type of trip only when the fastest conceivable flight stays within the limit out. That time is `60 × (km / 900 + 0.4)` minutes for the great-circle distance to the nearest home airport. On 2026-12-23 this made 363 trips to 119 cities:
 
 | Slot | Options | Trips | Planned searches per trip (§5.4) |
 |---|---|---|---|
-| `long_weekend` | 49 | 15 | 4 |
+| `long_weekend` | 26 | 15 | 4 |
 | `break_8@spring-2027` | 9 | 55 | 1 |
 | `break_11@spring-2027` | 1 | 119 | 2 |
 | `break_8@postgrad-2027` | 159 | 55 | 1 |

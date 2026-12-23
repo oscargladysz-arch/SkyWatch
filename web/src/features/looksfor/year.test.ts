@@ -22,6 +22,13 @@ describe('the year of the calendar', () => {
     expect(row('Long weekends').bars).toHaveLength(slot?.options ?? 0)
   })
 
+  it('has no long weekend after the last one of its slot', () => {
+    const slots = calendar.slots.map((s) => (s.trip === 'long_weekend' ? { ...s, last_return: '2027-07-11' } : s))
+    const ids = row('Long weekends', { slots }).bars.map((b) => b.id)
+    expect(ids.at(-1)).toBe('2027-07-08')
+    expect(ids).toEqual(row('Long weekends').bars.map((b) => b.id).filter((id) => id <= '2027-07-08'))
+  })
+
   it('has rows for long weekends, breaks, classes and days without trips, and leaves out an empty one', () => {
     expect(year().rows.map((r) => r.name)).toEqual(['Long weekends', 'Breaks', 'Classes', 'No trips'])
     const slots = calendar.slots.filter((s) => s.trip !== 'long_weekend')

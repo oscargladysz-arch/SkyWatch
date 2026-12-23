@@ -235,6 +235,10 @@ still have class on the first day, it must lie in a term; otherwise flights from
 that has prices. Breaks may not overlap, and one of fewer than 8 days holds no trip. The dashboard shows the
 `note`, which says that winter break is missing, so change it too, or set it to `null`.
 
+**The last long weekend.** `trips.long_weekend.last_day` is the last day you can be back from a long weekend.
+`null` means that they go on. After July 16, 2027 the settings hold neither a long weekend nor a break, so
+SkyWatch looks for nothing until you change this day or add a break.
+
 **Self-transfers.** `kiwi.self_transfer` holds the 15 cities by their codes in `config/targets.json`. Take a
 city out if you do not want a self-transfer there. It then costs far more or has no price.
 
@@ -249,7 +253,7 @@ allows would look like a price drop.
 | `trips.class_day_from_hour` | all long weekends, and those of a break that begins on a class day |
 | `calendar.class_weekdays`, `calendar.terms` | all long weekends if the Thursdays with class change, and those of a break if its first day becomes a class day or stops being one |
 | `trips.return_slack_minutes` | all with a travel-time limit, except those of a type with a value of its own |
-| limit, `return_slack_minutes`, weekday, days or nights of a trip type | those of the type; the number of cities can change |
+| limit, `return_slack_minutes`, weekday, days, nights or `last_day` of a trip type | those of the type; the number of cities can change |
 | dates of a break | those of the break, and all long weekends if the Thursdays with class change |
 | a new or deleted break | all long weekends if the Thursdays with class change, else none |
 | a new, changed or deleted blackout | all long weekends, and those of the breaks it touches |
