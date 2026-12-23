@@ -160,7 +160,15 @@ def mixed(tmp_path_factory: pytest.TempPathFactory) -> Round:
 
 BREAKS = {"spring-2027": ("2027-03-04", "2027-03-14"), "postgrad-2027": ("2027-05-17", "2027-07-16")}
 BLACKOUTS = (("2027-05-01", "2027-05-07"), ("2027-05-13", "2027-05-16"))
-MINUTES = {"long_weekend": (360, 405), "break_8": (600, 645), "break_11": (10**6, 10**6)}
+MINUTES = {"long_weekend": (360, 405), "break_8": (600, 645), "break_11": (1440, 1440)}
+AFTER_CLASS = {"IAD": 17, "BWI": 17, "DCA": 16}
+
+
+def leaves_too_early(origin: str, day: str, hour: int) -> bool:
+    """On the first day of a trip, always a Thursday in the term: before 5:00, and around Washington before one can be
+    at the airport after class."""
+    classes = "2027-01-11" <= day <= "2027-04-28" and not "2027-03-05" <= day <= "2027-03-14"
+    return hour < (AFTER_CLASS.get(origin, 5) if classes else 5)
 
 
 def fits(city: str, slot: str, offer: Offer) -> bool:
@@ -170,12 +178,13 @@ def fits(city: str, slot: str, offer: Offer) -> bool:
     leaves, lands = datetime.fromisoformat(out.departs), datetime.fromisoformat(back.arrives)
     first, last = out.departs[:10], back.arrives[:10]
     days = (lands.date() - leaves.date()).days + 1
+    too_early = leaves_too_early(out.origin, first, leaves.hour)
     if kind == "long_weekend":
-        in_time = (leaves.weekday(), days, back.departs[:10]) == (3, 4, last) and leaves.hour >= 5
+        in_time = (leaves.weekday(), days, back.departs[:10]) == (3, 4, last) and not too_early
         in_time = in_time and all(last < start or first > end for start, end in BLACKOUTS)
     else:
         start, end = BREAKS[break_id]
-        in_time = start <= first and last <= end and (first > start or leaves.hour >= 5)
+        in_time = start <= first and last <= end and (first > start or not too_early)
         in_time = in_time and (8 <= days <= 10 if kind == "break_8" else 11 <= days <= 21)
     one_area = any({out.origin, back.dest} <= area for area in AREAS)
     one_city = {out.dest, back.origin} <= set(CATALOG.city(city).airports)

@@ -17,6 +17,7 @@ Words with one meaning in code, files and dashboard:
 | trip type | `long_weekend` (Thursday to Sunday), `break_8` (8 to 10 days) or `break_11` (11 to 21 days), always in this order. |
 | break | A window of the calendar for `break_8` and `break_11` trips. |
 | blackout | A window of the calendar in which no day of any trip may fall. |
+| term | A window of the calendar with classes on the `class_weekdays` (§5.2). |
 | slot | The long weekend, or one break trip type in one break: `long_weekend`, `break_8@spring-2027`. |
 | trip | One city and one slot: what has a price, a history and a score. Key: `REK:long_weekend`. |
 | option | Two days, leaving home and being back home, that a trip may have today (§5.1). |
@@ -119,7 +120,7 @@ All bundles go to `web/public/data/`. The order of a live run:
 7. **Telemetry and bundles** (§15, §9). The record of the run gets its health and is saved, then the bundles are written.
 8. **Summary** (§11.2). The run prints what it did and ends with exit code 0, also when the source failed or blocked it.
 
-**How far one run gets.** A run sends at most 250 searches, which takes about 17 minutes. In the rehearsal all 363 trips together took 686, so about three scrapes reach every trip once: first the trips that were never asked for, then the best current deals, then those with the oldest attempt (§5.4). The others keep their stored offers and stay on the dashboard.
+**How far one run gets.** A run sends at most 250 searches, which takes about 17 minutes. In the rehearsal of 2026-12-23 all 363 trips together took 745, so about three scrapes reach every trip once: first the trips that were never asked for, then the best current deals, then those with the oldest attempt (§5.4). The others keep their stored offers and stay on the dashboard.
 
 **When a run breaks.** An unexpected error after step 3 gives exit code 1. The run is recorded as `ERROR`, and the bundles are written from the stored state where possible. The gate counts it only if ingestion had already reported the source as `ok`, `blocked` or `disabled`; otherwise the next hourly run tries again. §12.1 says what the workflow does then.
 
@@ -135,7 +136,7 @@ State files and bundles name their mode. A run refuses state of another mode, an
 
 `config/settings.yaml` holds every value that can be tuned, each with a comment. SETUP.md §9 explains the usual changes and which trips each one starts again.
 
-**How it is read.** `schema_version` must be 2, and `origins` and `calendar` with its `name` are required. Every other key has a default in the code, but the file lists them all. An unknown key is an error, and so is a key that occurs twice, so a typing mistake cannot go unnoticed.
+**How it is read.** `schema_version` must be 2, and `origins` and `calendar` with its `name` are required. Every other key has a default in the code. The file lists them all, except `return_slack_minutes` of `long_weekend` and `break_8`, which use the one of `trips`. An unknown key is an error, and so is a key that occurs twice, so a typing mistake cannot go unnoticed.
 
 **Errors.** Every violation is a `ConfigError` whose message names the key, such as `kiwi.min_gap_seconds must be at least 1`. Impossible dates (`2027-06-31`) and broken YAML end the same way: exit code 1, before the run sends or writes anything. Two checks of the table need the registry and come later (§2, step 4): `origins` and the codes of `kiwi.self_transfer`. They end the run with exit code 1 too, but after `ran=true`, so it is recorded as `ERROR`.
 
@@ -144,8 +145,8 @@ State files and bundles name their mode. A run refuses state of another mode, an
 | `origins` | The home airports, in display order. | Equal to `config/origins.json` (§4): another home airport is a code change. |
 | `home_areas` | Where a trip may start and end. | Every home airport in exactly one area. |
 | `search` | The range of days: departure at least `min_lead_days` after today, return at most `horizon_days` after it. | `currency` is `usd`. `market` is the two-letter country of the Google Flights links. |
-| `calendar` | Breaks, blackouts and a note for the dashboard. | Ids of lower-case letters, digits and hyphens, unique per list. Breaks do not overlap. |
-| `trips` | Weekday, lengths, travel-time limits (null = none), first hour of a class day (§5.2). | 1 to 6 nights, `days_min` not above `days_max`, hour 0 to 23. |
+| `calendar` | The weekdays and the terms with classes, breaks, blackouts and a note for the dashboard. | Ids of lower-case letters, digits and hyphens, unique per list. Breaks do not overlap. |
+| `trips` | Weekday, lengths, travel-time limits (null = none), the extra time for the way home, first hours of the first day (§5.2). | 1 to 6 nights, `days_min` not above `days_max`, hours 0 to 23. `class_day_from_hour` names home airports only. |
 | `kiwi` | Whether and how the source is asked (§5.6), and which cities may need a self-transfer. | `self_transfer` holds city codes of the registry. `user_agent` is plain ASCII, because it goes into a header. |
 | `state`, `history` | How long an answer counts, how many days of prices are kept, and how many a deal score needs. | `window_days` above `min_baseline_days`. |
 | `scoring`, `alerts` | The drop that scores 100 (§7.4); when a deal is sent, and when again (§8). | The ledger keeps an alert at least as long as the cooldown lasts. |
@@ -153,7 +154,7 @@ State files and bundles name their mode. A run refuses state of another mode, an
 
 The tests run on a copy of their own, so a new break or limit fails none of them; §14 says what they check in this file.
 
-**A changed rule starts trips again.** The query of a trip (§5.1) covers all that decides which offers fit: home areas, airports of the city, break dates, blackouts, weekday, lengths, limits, first hour, range of days and self-transfer. When it changes, the trip loses its stored offers and its price history, because prices found under different rules cannot be compared. A new id for a break does the same to its trips. Names, search budgets, scoring and alert settings start no trip again.
+**A changed rule starts trips again.** The query of a trip (§5.1) covers all that decides which offers fit: home areas, airports of the city, break dates, blackouts, weekday, lengths, limits, first hours, class days, range of days and self-transfer. When it changes, the trip loses its stored offers and its price history, because prices found under different rules cannot be compared. A new id for a break does the same to its trips. Names, search budgets, scoring and alert settings start no trip again.
 
 ### 3.1 Environment variables
 
@@ -206,7 +207,7 @@ Dates run from home to home. A trip starts on the local day of the first take-of
 |---|---|---|---|
 | `long_weekend` | `long_weekend`, one for the whole year | leaves on Thursday, is back 3 days later | 360 / 405 min |
 | `break_8` | `break_8@{break}`, one per break | 8 to 10 days inside the break | 600 / 645 min |
-| `break_11` | `break_11@{break}`, one per break | 11 to 21 days inside the break | none |
+| `break_11` | `break_11@{break}`, one per break | 11 to 21 days inside the break | 1440 / 1440 min |
 
 A pair of days that follows this rule is an **option** of the slot if it also leaves on or after today + `min_lead_days`, is back on or before today + `horizon_days`, and touches no blackout. Today is the UTC date on which the run started. A slot exists when its type is enabled and its break has at least `days_min` days, and only slots with an option today have trips. In slot order the long weekend comes first, then `break_8` and `break_11` of each break, by date.
 
@@ -220,7 +221,7 @@ A city gets a type of trip only when the fastest conceivable flight stays within
 | `break_8@postgrad-2027` | 159 | 55 | 1 |
 | `break_11@postgrad-2027` | 506 | 119 | 2 |
 
-**The query of a trip.** `Trip.query` is a fingerprint of 12 hexadecimal digits. It covers everything that decides which offers a trip can have: home airports and home areas, the airports of the city, the rule for its days, both limits, `first_day_from_hour`, `min_lead_days`, `horizon_days`, the blackouts (for a long weekend all of them, for a break trip those that touch the break), and whether a self-transfer is allowed. Stored offers and price histories belong to one query. So a changed rule starts the trips it concerns again, and prices found under different rules are never compared. Names, the order of lists, the search budget and the day do not change it. The id of a break is part of the trip key, so a new id also starts its trips again.
+**The query of a trip.** `Trip.query` is a fingerprint of 12 hexadecimal digits. It covers everything that decides which offers a trip can have: home airports and home areas, the airports of the city, the rule for its days, both limits, `first_day_from_hour`, `min_lead_days`, `horizon_days`, the blackouts (for a long weekend all of them, for a break trip those that touch the break), and whether a self-transfer is allowed. If class days have another first hour at one of the home airports (§5.2), the class days on which the trip can leave and the first hours of all home airports belong to it too; a term changes no other trip. Stored offers and price histories belong to one query. So a changed rule starts the trips it concerns again, and prices found under different rules are never compared. Names, the order of lists, the search budget and the day do not change it. The id of a break is part of the trip key, so a new id also starts its trips again.
 
 ### 5.2 What an offer must fulfil
 
@@ -229,12 +230,13 @@ An offer is one round trip of an answer: the price for one adult in economy, wit
 | Reason | The offer does not fit because |
 |---|---|
 | `airport` | it does not land at and leave from airports of the city, or it does not come back into the home area it started from |
-| `dates` | its days are no option of the slot, it takes off too early on a class day, or it is a long weekend whose flight home lands on another day than it takes off |
+| `dates` | its days are no option of the slot, it takes off before the first hour that counts on that day at its airport, or it is a long weekend whose flight home lands on another day than it takes off |
 | `time` | one direction, layovers included, takes longer than its limit |
 
 - **Home areas** (`home_areas`) are `[EWR, JFK]`, `[PHL]` and `[IAD, BWI, DCA]`. Out from JFK and back to EWR fits, out from JFK and back to DCA does not. At the destination the two airports may differ.
-- **Class days** are the first day of a long weekend and the first day of a break. On them a trip takes off at `first_day_from_hour` (5, local time) or later. This leaves out flights shortly after midnight, for which you would leave home the evening before.
-- **Limits** hold to the minute. The flight home may take `return_slack_minutes` (45) longer than the flight out.
+- **The first hour** counts on the first day of a long weekend and of a break. A trip takes off at `first_day_from_hour` (5, local time) or later. This leaves out flights shortly after midnight, for which you would leave home the evening before. On the other days of a break any hour fits.
+- **Class days** are the `class_weekdays` (Monday to Thursday) of a term, in a break only its first day. When the first day of a trip is one, `class_day_from_hour` replaces the first hour at the airports it names: 17 at IAD and BWI, 16 at DCA. The last class ends at 2 PM in Washington; the rest is an estimate of the way to the airport and the check-in. The other airports keep `first_day_from_hour`, by the owner's choice. This concerns 14 of the 49 long weekends, and the trips in spring break that leave on its first day, March 4.
+- **Limits** hold to the minute. The limit of the flight home is `return_slack_minutes` above that of the flight out: 45 for long weekends and trips of 8 to 10 days. Trips of 11 to 21 days have a value of their own, 0, so they get 24 hours each way.
 
 Every offer is checked, because the source cannot be asked for exactly these rules and a search asks for a little more (§5.3).
 
@@ -242,17 +244,17 @@ Every offer is checked, because the source cannot be asked for exactly these rul
 
 `https://mcp.kiwi.com` is Kiwi.com's public server for AI assistants. It speaks the Model Context Protocol: JSON-RPC 2.0 in POST requests. It is free, needs no key and answers with live fares. One search takes several airports on both sides, ranges of days and nights, and some filters. It lists at most 15 round trips, the cheapest first.
 
-Measured on GitHub-hosted runners on 2026-12-22, in 1,155 trial searches and a rehearsal over all 363 trips with 686 more, all answered with HTTP 200:
+Measured on GitHub-hosted runners on 2026-12-22 and 23, in 1,400 trial searches and two rehearsals over all 363 trips with 686 and 745 more, all answered with HTTP 200:
 
 | What the source does | What follows |
 |---|---|
-| An answer usually takes 0.3 to 2.5 s; the slowest took 8.8 s. There are no rate-limit headers. | SkyWatch sets its own pace (§5.8). |
+| An answer usually takes 0.3 to 2.5 s; the slowest took about 9 s. There are no rate-limit headers. | SkyWatch sets its own pace (§5.8). |
 | A wide search leaves out cheap trips that a narrower one shows. | A trip gets a few narrow searches (§5.4). |
-| `max_fly_duration` is in whole hours and applies to each direction. Nights count at the destination. The return date is the day of the take-off, not of the landing. | A search asks for a little more than the rule. |
+| `max_fly_duration` is in whole hours and applies to each direction. It hid no cheaper fare that fits: of 16 planned searches of 2026-12-23, tried with and without it, 14 gave the same cheapest one and 2 gave none either way. Nights count at the destination. The return date is the day of the take-off, not of the landing. | A search asks for a little more than the rule. |
 | Nothing makes a trip end where it started: all 15 results for Lima left from EWR and came back to DCA. | `misfit` checks the home area, and a follow-up asks for one area at a time. |
 | An unknown airport and a route without fares give the same empty answer. One code is misread: `DXN`, the second airport of Delhi, gives flights to Colombo. | A wrong airport code shows only as a city without prices. Delhi is searched with `DEL` alone. |
-| What it sells changes within hours: fares to Vientiane and Pohnpei seen at 02:03 UTC were gone at 03:45. It has nothing for Cuba and next to nothing for Micronesia. | An empty answer is a normal result. |
-| It does not sell every airline. Among 13,464 round trips in the trial answers there was no flight of United, Delta or Southwest, and searches limited to chosen airlines found none of theirs either, not even within the United States. | The dashboard and the README say so, and every trip with a price has a link to Google Flights to compare. |
+| What it sells changes within hours: fares to Vientiane and Pohnpei seen at 02:03 UTC were gone at 03:45. It has nothing for Cuba and next to nothing for Micronesia. For the 63 trips of 11 to 21 days without a price on 2026-12-23, one more search, for the fastest round trips (in spring break from EWR, JFK and PHL), found none that fits either. | An empty answer is a normal result. |
+| It does not sell every airline. Among 13,464 round trips in the trial answers of 2026-12-22 there was no flight of United, Delta or Southwest, and searches limited to chosen airlines found none of theirs either, not even within the United States. | The dashboard and the README say so, and every trip with a price has a link to Google Flights to compare. |
 | The flight out and the flight home are often two one-way tickets, also of different airlines. | Each direction is one ticket, the whole trip may be two. |
 | It names the airline whose number the flight has on the ticket, not the one that flies. | SkyWatch shows that name: a JetBlue flight by way of Doha is one of Qatar Airways. |
 
@@ -297,7 +299,7 @@ data: {"id":10,"result":{"isError":false,"structuredContent":{"currency":"USD","
 2. the current deals, the biggest drop first, at most `recheck_deals` (15), so that the best deals stay fresh;
 3. all others, beginning with the oldest attempt.
 
-A current deal is a stored price at least 5% below the median of at least `min_baseline_days` (7) earlier days (§7.4). A failed attempt counts as an attempt, so a trip that always fails holds up no other. Only an attempt that ends the whole run leaves the trip where it was (§5.6). One run gets through a part of the plan and the next one goes on: the 686 searches of the rehearsal are about three runs.
+A current deal is a stored price at least 5% below the median of at least `min_baseline_days` (7) earlier days (§7.4). A failed attempt counts as an attempt, so a trip that always fails holds up no other. Only an attempt that ends the whole run leaves the trip where it was (§5.6). One run gets through a part of the plan and the next one goes on: the 745 searches of the last rehearsal are about three runs.
 
 **Why several narrow searches.** The source leaves cheap trips out of the list of a wide search. For trips of 11 to 21 days, measured in 20 cities, one search over all lengths (7 to 20 nights) was on average 3% and at worst 25% above the cheapest trip found. Two searches, 7 to 9 nights and the rest, were 0.4% and 5% above it. Splitting the departure days changed almost nothing there. But one search for all weekends of a year missed the cheapest ones, and for spring break one search per day of the flight home found trips that the search for both days left out. Hence these planned searches, whose offers count together:
 
@@ -305,27 +307,26 @@ A current deal is a stored price at least 5% below the median of at least `min_b
 |---|---|
 | long weekend | the weekends still possible, in at most four groups of about the same size; Thursday to Sunday, 2 to 3 nights |
 | break with one possible last day (spring break, 11+ days) | two: flights home that take off on that day, and on the day before; 1 to 10 nights |
-| other break with a limit (`break_8`) | one: 5 to 9 nights |
-| other break without a limit (`break_11`) | two: 7 to 9 nights, and 10 to 20 nights |
+| other `break_8` trip | one: 5 to 9 nights |
+| other `break_11` trip | two: 7 to 9 nights, and 10 to 20 nights |
 
 What they ask for follows from what can fit:
 
-- A break trip of N days has N − 1 nights, less those lost on the way: up to two with a limit, up to three without.
+- A break trip of N days has N − 1 nights, less those lost on the way: up to two when the limits out and back add up to at most 24 hours (`break_8`), otherwise up to three (`break_11`). With one possible last day the dates alone fix the length, so the nights begin at 1.
 - A flight home can land the day after its take-off, so its days begin one day before the first possible last day.
-- `max_fly_duration` is the limit of the flight home, rounded up: 7 or 11 hours.
-- `dtime_from` is sent only when every departure day of the search is a class day.
+- `max_fly_duration` is the limit of the flight home, rounded up: 7, 11 or 24 hours.
+- `dtime_from` is the earliest first hour (§5.2) of its days and airports, so 5 for a long weekend and for spring break with 11+ days. It is left out when a trip may leave at any hour on one of the days. The source takes one hour for all airports. So on class days the answers also hold flights from Washington that take off too early, and `misfit` leaves them out. Separate searches for Washington were tried on 2026-12-23: they found no cheaper long weekend in 6 cities and no cheaper trip of 11 days in spring break in 14 cities. For 8 to 10 days in spring break, searches split by the first day were 1% and 3% cheaper in 2 of 10 cities, too little for a second search.
 - When only one last day is possible, `ret_dtime_to` is the last hour from which the fastest conceivable flight still lands on it. If there is none, that search is left out.
 
-Two kinds of `break_11` offers fall outside: trips that lose more than three nights on the way, and flights home that take off two days before the first possible last day. The second kind matters only when there is one possible last day, and then a follow-up asks for it.
+Flights home that take off two days before the first possible last day fall outside. Within 24 hours only a flight from a city behind New York time can do that, late in the evening and with nearly the full 24 hours. A trip type without a limit would also miss trips that lose more than three nights on the way.
 
-**Follow-ups.** When nothing fits, the answers decide what is asked next. A trip gets at most three such rounds:
+**Follow-ups.** The answers decide what is asked next. A list with an offer that fits is done, because the rest of it costs more. The others are followed as long as nothing fits the trip. Once something does, a list is followed only when it is full (15 itineraries) and its next page would begin below the cheapest fare so far that fits. A trip gets at most three such rounds:
 
-1. **Home areas.** Trips came back into another home area: one search for each area that turned up, over all days of the trip. These replace the searches of rules 2 and 3.
-2. **Too slow.** Flights were over the limit: the same search with the limit of the flight out (6 or 10 hours), so that slow flights do not fill the list. It leaves out trips whose flight home needs the extra 45 minutes; those are left to rule 3.
-3. **Next page.** A full list (15 itineraries) goes on with `price_from`: its highest price, or one dollar more when all its prices are equal.
-4. **Two days home.** For a break with one possible last day and no limit (spring break, 11+ days): one search, in the first round, for flights home that take off two days before that day. Such flights exist from Samoa, Nauru, the Marshall Islands and Namibia, where the way home can take two days. When its trips come back into another home area, each area that turned up is asked for these days.
+1. **Home areas.** Trips came back into another home area: one search for each home area, over all days of the trip and from the earliest first hour of its airports. They replace all other follow-ups of the round.
+2. **Too slow.** Flights were over the limit: the same search with the limit of the flight out (6 or 10 hours), so that slow flights do not fill the list. It leaves out trips whose flight home needs the extra 45 minutes; those are left to rule 3. Trips of 11 to 21 days have one limit for both ways and need no such search.
+3. **Next page.** A full list goes on with `price_from`: its highest price, or one dollar more when all its prices are equal.
 
-Rules 1 and 2 look at first pages only. Rule 3 is mainly for lists that hidden-city tickets fill: after graduation, the first fare that fits was on page 2 for Stockholm ($653) and on page 3 for Copenhagen ($766), Helsinki ($1,063) and Maseru ($2,006).
+Rules 1 and 2 look at first pages only. Rule 3 is mainly for lists that hidden-city tickets fill: in the trials of 2026-12-22 the first fare that fits a trip after graduation was on page 2 for Stockholm ($653) and on page 3 for Copenhagen ($766) and Helsinki ($1,063).
 
 ### 5.5 Stored offers
 
@@ -346,7 +347,7 @@ An offer counts while its record was answered at most 168 hours ago (`fare_ttl_h
 
 **Session.** Of the answer to the notification (HTTP 202, empty) only a hard stop counts. Every later request carries the protocol version the server chose and its session id, if it gives one; so far it gives none. A failed `initialize` counts as a failed request and is tried again. After a search that ends with HTTP 404 the session is opened again, because that is how a server says that it no longer knows it.
 
-**One trip.** The planned searches go out first, then the follow-ups. When all were answered, the record is replaced. The first failed search ends the trip: the attempt is noted and its other searches are not sent. A trip that a stop rule cuts off keeps its record and its place in the plan. To lose no answers that way, a trip is not begun when its planned searches no longer fit into the budget.
+**One trip.** The planned searches go out first, then the follow-ups. When all were answered, the record is replaced. The first failed search ends the trip: the attempt is noted, the remaining searches are not sent, and fares found until then are not stored, because the price of a day has to be the cheapest of all searches (§7.1). A trip that a stop rule cuts off keeps its record and its place in the plan. To lose few answers that way, a trip is not begun when its planned searches no longer fit into the budget.
 
 **Answers.** The first row that applies decides:
 
@@ -458,7 +459,7 @@ The examples come from a week of mock runs with a test notifier, so `mode` is `m
 "mode":"mock",
 "schema_version":2,
 "trips":{
-"BUE:break_11@spring-2027":{"checked":"2026-12-29T02:17:05Z","offers":[{"back":{"arr":"2027-03-14T01:56","by":["Copa Airlines"],"dep":"2027-03-13T12:55","from":"AEP","min":901,"stops":["PTY"],"to":"PHL"},"bags":[1,1,0],"link":null,"out":{"arr":"2027-03-05T11:47","by":["Copa Airlines"],"dep":"2027-03-04T20:25","from":"PHL","min":802,"stops":["PTY"],"to":"AEP"},"usd":602}],"query":"732154e32154","tried":"2026-12-29T02:17:05Z"}
+"BUE:break_11@spring-2027":{"checked":"2026-12-29T02:17:05Z","offers":[{"back":{"arr":"2027-03-14T01:56","by":["Copa Airlines"],"dep":"2027-03-13T12:55","from":"AEP","min":901,"stops":["PTY"],"to":"PHL"},"bags":[1,1,0],"link":null,"out":{"arr":"2027-03-05T11:47","by":["Copa Airlines"],"dep":"2027-03-04T20:25","from":"PHL","min":802,"stops":["PTY"],"to":"AEP"},"usd":602}],"query":"8a1632d760aa","tried":"2026-12-29T02:17:05Z"}
 },
 "updated_at":"2026-12-29T02:17:05Z"
 }
@@ -469,7 +470,7 @@ The examples come from a week of mock runs with a test notifier, so `mode` is `m
 **`trip_baselines.json`,** the line of this trip:
 
 ```json
-"BUE:break_11@spring-2027":{"query":"732154e32154","series":{"2026-12-22":903,"2026-12-23":906,"2026-12-24":910,"2026-12-25":914,"2026-12-26":919,"2026-12-27":597,"2026-12-28":599,"2026-12-29":602},"stats":{"max":919,"median":904.5,"min":597,"p25":601.3,"sample_days":8}}
+"BUE:break_11@spring-2027":{"query":"8a1632d760aa","series":{"2026-12-22":903,"2026-12-23":906,"2026-12-24":910,"2026-12-25":914,"2026-12-26":919,"2026-12-27":597,"2026-12-28":599,"2026-12-29":602},"stats":{"max":919,"median":904.5,"min":597,"p25":601.3,"sample_days":8}}
 ```
 
 A sample is the lowest price that the runs of one UTC day confirmed. Series are cut to `window_days`, and trips that no longer exist are dropped. `stats` covers the whole series and is only for people who read the file. The usual price behind scores and alerts leaves out the current day (§7.1): here it is 906.
@@ -485,9 +486,9 @@ The cooldown (§8) reads the trip, the dates, the price and `sent_at`; the other
 **`telemetry.json`,** some of its lines:
 
 ```json
-"generated_at":"2026-12-29T02:35:36Z",
+"generated_at":"2026-12-29T02:35:30Z",
 "health":{"reasons":[],"status":"HEALTHY"},
-"providers":{"kiwi":{"last_error":null,"last_ok_at":"2026-12-29T02:35:36Z","latency_ms":{"avg":1421,"max":2500,"n":252,"p50":1483,"p95":2409},"requests":{"errors":2,"http_429":0,"ok":250,"total":252},"status":"ok"}},
+"providers":{"kiwi":{"last_error":null,"last_ok_at":"2026-12-29T02:35:30Z","latency_ms":{"avg":1415,"max":2498,"n":251,"p50":1443,"p95":2392},"requests":{"errors":4,"http_429":0,"ok":247,"total":251},"status":"ok"}},
 ```
 
 `current` is the record of the newest run, and `runs` holds the newest `max_runs` records, the oldest first. The gate reads them (§11.1), and the exporter copies the document unchanged to the dashboard. Three values can come from an earlier run: `last_ok_at` is the end of the newest run that was `ok` and got an answer, `last_error` stays when a run sends nothing and has no error of its own, and `freshness` stays when a run fails before it is computed.
@@ -546,7 +547,7 @@ A stored offer counts while its answer is at most `state.fare_ttl_hours` (168) h
 | Google Flights | a search from all home airports to all airports of the city and back, one adult, economy | never |
 | SkyWatch | the nation in the dashboard, `{dashboard_url}#nation/{ISO2}`; only in alerts | without a dashboard URL |
 
-`skywatch/links.py` builds the last two without a request. The Google Flights link holds airports and dates in `tfs`, a protobuf message in base64url. Its second date is the day on which the flight home takes off, because Google Flights asks for that day; `return_date` is the day of the landing. The link has no travel-time limit, so Google Flights can also list flights that do not fit the trip.
+`skywatch/links.py` builds the last two without a request. The Google Flights link holds airports and dates in `tfs`, a protobuf message in base64url. Its second date is the day on which the flight home takes off, because Google Flights asks for that day; `return_date` is the day of the landing. The link holds neither the first hour nor the travel-time limits, so Google Flights can also list flights that do not fit the trip.
 
 ### 7.3 Status and warm-up
 
@@ -752,7 +753,7 @@ export interface SummarySettings {
   origins: OriginCode[];                   // settings.origins
   home_areas: OriginCode[][];              // settings.home_areas: a trip starts and ends in one of them; together they are exactly the origins
   horizon_days: number;                    // search.horizon_days (365): the last return is the run day plus this
-  first_day_from_hour: number;             // trips.first_day_from_hour (5): the local hour from which a trip may take off on the first day of a long weekend and of a break; 0 = any hour
+  first_day_from_hour: number;             // trips.first_day_from_hour (5): the local hour from which a trip may take off on the first day of a long weekend and of a break; 0 = any hour. OriginInfo.class_day_from_hour can replace it on a class day
   searches_per_scrape: number;             // kiwi.max_requests_per_run: the most searches one run sends
   fare_ttl_hours: number;                  // state.fare_ttl_hours (168): a price confirmed longer ago no longer counts
   min_baseline_days: number;               // history.min_baseline_days (7): days of prices before a deal score
@@ -763,7 +764,15 @@ export interface SummarySettings {
   dashboard_url: string | null;            // Settings.dashboard_url
 }
 /** One home airport (catalog Origin). Every price is the cheapest from any of these six; the fare says which one. */
-export interface OriginInfo { iata: OriginCode; name: string; short_name: string; metro: string; lat: number; lon: number }
+export interface OriginInfo {
+  iata: OriginCode;
+  name: string;
+  short_name: string;
+  metro: string;
+  lat: number;
+  lon: number;
+  class_day_from_hour: number | null;      // trips.class_day_from_hour: the local hour that replaces settings.first_day_from_hour at this airport when the first day of a trip is a class day (§5.2); null = not replaced
+}
 
 /**
  * What SkyWatch looks for on the run day: the trip rules and the owner's calendar from the settings,
@@ -775,7 +784,8 @@ export interface CalendarBlock {
   first_depart: string;                    // ctx.first_depart: today + search.min_lead_days
   last_return: string;                     // ctx.last_return: today + search.horizon_days
   trip_types: TripTypeInfo[];              // exactly 3, TRIP_TYPES order, disabled types included
-  breaks: CalendarWindow[];                // calendar.breaks, by first_day then id; past breaks included
+  terms: CalendarWindow[];                 // calendar.terms, by first_day then id, past terms included: the weeks with classes
+  breaks: CalendarWindow[];                // calendar.breaks, same order; past breaks included
   blackouts: CalendarWindow[];             // calendar.blackouts, same order; no day of any trip lies in one
   note: string | null;                     // calendar.note: the owner's remark, shown under the breaks (§10.8); null = none
   slots: SlotInfo[];                       // active_slots(ctx), slot order: 5 today, 3 once the spring slots expire, can be 0
@@ -789,9 +799,9 @@ export interface TripTypeInfo {
   days_min: number;                        // days from home to home, both travel days included; long_weekend: nights + 1
   days_max: number;                        // long_weekend: nights + 1
   max_travel_minutes: number | null;       // TripRules.limit_out: one direction, layovers included; null = no limit
-  return_max_travel_minutes: number | null; // TripRules.limit_back: limit_out + return_slack_minutes; null = no limit
+  return_max_travel_minutes: number | null; // TripRules.limit_back: limit_out + the return_slack_minutes of the type or the general one; null = no limit
 }
-/** A break or a blackout (trips.Window). */
+/** A term, a break or a blackout (trips.Window). */
 export interface CalendarWindow {
   id: string;                              // lowercase id; a break id is part of its slot ids
   name: string;                            // "Spring break", "Fall finals", ...
@@ -1090,7 +1100,7 @@ export interface TelemetryDoc {
 1. **Closed objects.** Every member is always present and nothing else is; `null` stands only where the type allows it. Four members are open maps, because their keys are data: `TelemetryDoc.providers`, `RunRecord.by_provider`, `RunRecord.stages` (with its inner maps) and `Freshness.by_slot`.
 2. **Formats.** Days are `YYYY-MM-DD`, instants UTC `YYYY-MM-DDTHH:MM:SSZ`, flight times `YYYY-MM-DDTHH:MM` in the local time of the airport. A nation code has two uppercase letters, an airport code three, a city code three uppercase letters or digits. A stop is one airport, or `LGW/LHR` when you change airports there. Slots are `long_weekend`, `break_8@<break id>` and `break_11@<break id>`, a trip key is `<city>:<slot>`, colors are uppercase `#RRGGBB`.
 3. **Numbers.** Prices (US dollars), counts, minutes, days and latencies are whole numbers. Computed percentages, scores, `median`, `p25`, `duration_s`, `loop_seconds`, `median_age_hours` and `distance_km` have one decimal, `home` has four. Halves are rounded away from zero on the exact decimal value (§7.4).
-4. **Order.** Nations, cities and trips follow the registry and the slot order; `trip_types` and `eligible` are in the order `long_weekend`, `break_8`, `break_11`. Breaks and blackouts are sorted by first day, `alternatives` by price, `runs` from oldest to newest. Keys are sorted, so the order of members means nothing.
+4. **Order.** Nations, cities and trips follow the registry and the slot order; `trip_types` and `eligible` are in the order `long_weekend`, `break_8`, `break_11`. Terms, breaks and blackouts are sorted by first day, `alternatives` by price, `runs` from oldest to newest. Keys are sorted, so the order of members means nothing.
 5. **Status.** What a `TripDetail` holds follows from its status (§7.3); `TripRef` and `GlobeArc` obey the same rules:
 
    | Status | `fare` | `no_data_reason` | `drop_pct`, `deal_score`, `tier`, `color` | preview score and color (`provisional_…`) | `alternatives` |
@@ -1111,8 +1121,8 @@ The exporter arranges values; it computes no price and no score.
 
 | Interfaces | Source |
 |---|---|
-| `SummarySettings` | the settings (§3) |
-| `OriginInfo`, `home`, names, positions and notes | the registry (§4) |
+| `SummarySettings`, `OriginInfo.class_day_from_hour` | the settings (§3) |
+| the rest of `OriginInfo`, `home`, names, positions and notes | the registry (§4) |
 | `CalendarBlock`, `eligible` and the distances | calendar and trip rules on the day of the run (§5.1) |
 | `FareView`, `FareOption`, `FlightView`, `Bags` | the stored offers of the trip (§5.5): the cheapest current one is the fare, the others are the alternatives |
 | `BaselineStats`, `Sparkline` | the price history of the trip (§7.1) |
@@ -1182,6 +1192,7 @@ A larger file is still written; the log warns.
 | `telemetry.json` fails and none was loaded before | the rest works; the strip and Telemetry & Health say that telemetry is missing |
 | a nation file is missing or fails | the panel keeps its head and shows the state in place of the cities |
 | the address names an unknown nation | "Unknown nation code" |
+| Telemetry & Health or What SkyWatch looks for fails to load or to draw | "Could not load …" with the name of the view and a button that loads the page again; the other views work |
 
 ### 10.2 Words and formats
 
@@ -1252,7 +1263,7 @@ A trip row holds, from top to bottom:
 3. the flights, two lines per direction. The first, with day, airports and local times, never breaks and fits a phone 375 px wide; the second has travel time, stops and airlines. Each direction shows the day of its own take-off, because a flight home can take off the day before you are back;
 4. the bags in the price;
 5. the age of the price, a tag for demo and mock prices, and `Self-transfer possible` for the cities of `kiwi.self_transfer`;
-6. the links `Kiwi.com` (the booking page, when there is one) and `Google Flights` (the same dates, to compare). The second cannot carry the travel-time limits, so its title warns of longer trips;
+6. the links `Kiwi.com` (the booking page, when there is one) and `Google Flights` (the same dates, to compare). The second carries neither the first hour nor the travel-time limits, so its title warns of flights that SkyWatch leaves out;
 7. the usual price and, from the second day with a price on, the sparkline. A trip is not checked every day, so every day with a price is a dot; a solid line joins neighboring days, a fainter one crosses the gaps;
 8. up to four other dates with price, home airport, stops and booking link. They show no age, because all offers of a trip come from the same answer.
 
@@ -1260,7 +1271,7 @@ Without a price the row gives the reason, one text per `no_data_reason`, and kee
 
 ### 10.8 What SkyWatch looks for
 
-The page shows the rules in force: the source, home airports and home areas, trip types with their limits and reach, the calendar, the slots open on the day of the run with their date options, and how the scores work. It is built from `summary.json` alone, so it is the place to check a change of the settings. Rules that surprise have a sentence of their own: how days are counted, the first hour of a class day (§5.2), connections on one ticket, hidden-city tickets, which are left out, and the airlines that Kiwi.com does not sell (§5.3).
+The page shows the rules in force: the source, home airports and home areas, trip types with their limits and reach, the calendar, the slots open on the day of the run with their date options, and how the scores work. It is built from `summary.json` alone, so it is the place to check a change of the settings. Rules that surprise have a sentence of their own: how days are counted, the first hours of the first day, with and without classes (§5.2), connections on one ticket, hidden-city tickets, which are left out, and the airlines that Kiwi.com does not sell (§5.3).
 
 ### 10.9 Telemetry & Health
 
@@ -1350,9 +1361,9 @@ The summary goes to stdout, the log to stderr. With an empty state directory, `p
 
 ```
 SkyWatch mock run 2026-12-22T07:17:42Z: health HEALTHY
-  kiwi: ok, stopped on request_budget after 252 requests in 1101.6 s
-  searches: 152 found a price, 94 found nothing that fits, 1 invalid, 3 errors; 16 were follow-ups; 126 trips checked, 97 with a price
-  trips: 363 total, 97 with a price (0 verified, 97 warming up), 233 never checked
+  kiwi: ok, stopped on request_budget after 252 requests in 1108.9 s
+  searches: 144 found a price, 99 found nothing that fits, 5 invalid, 2 errors; 7 were follow-ups; 129 trips checked, 94 with a price
+  trips: 363 total, 94 with a price (0 verified, 94 warming up), 227 never checked
   deals: 0 candidates, 0 alerts (telegram disabled, email disabled)
   bundles: 121 written, 0 unchanged, 0 removed
 ```

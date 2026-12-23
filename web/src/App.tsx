@@ -1,5 +1,5 @@
 import { AlertTriangle, RotateCw } from 'lucide-react'
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LoadError, Loading, NoDataYet, Upgrading } from './components/DataState'
 import { DemoBanner } from './components/DemoBanner'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -37,6 +37,25 @@ function SummaryState({ error, onRetry }: { error: DataError | null; onRetry: ()
   if (error?.kind === 'missing') return <NoDataYet onCheck={onRetry} className="min-h-dvh" />
   if (error?.kind === 'upgrade') return <Upgrading onCheck={onRetry} className="min-h-dvh" />
   return <LoadError title="Could not load SkyWatch data" error={error?.message} onRetry={onRetry} className="min-h-dvh" />
+}
+
+/** A view that scrolls as a whole. When it fails, a message takes its place and the other views keep working. */
+function TextView({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <ErrorBoundary
+        fallback={() => (
+          <LoadError
+            title={`Could not load ${name}`}
+            error="This view failed to load. The other views keep working."
+            onRetry={() => window.location.reload()}
+          />
+        )}
+      >
+        {children}
+      </ErrorBoundary>
+    </div>
+  )
 }
 
 /** A refresh after a good load failed: the old data stays on screen (§10.1). */
@@ -202,26 +221,16 @@ export default function App() {
 
       <main className="flex min-h-0 flex-1 flex-col">
         {route.view === 'telemetry' && (
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <ErrorBoundary
-              fallback={() => (
-                <LoadError
-                  title="Could not load Telemetry & Health"
-                  error="This view failed to load. The other views keep working."
-                  onRetry={() => window.location.reload()}
-                />
-              )}
-            >
-              <Suspense fallback={<Loading label="Loading telemetry…" />}>
-                <TelemetryView telemetry={data.telemetry} summary={summary} telemetryError={data.telemetryError} onRetry={data.reload} />
-              </Suspense>
-            </ErrorBoundary>
-          </div>
+          <TextView name="Telemetry & Health">
+            <Suspense fallback={<Loading label="Loading telemetry…" />}>
+              <TelemetryView telemetry={data.telemetry} summary={summary} telemetryError={data.telemetryError} onRetry={data.reload} />
+            </Suspense>
+          </TextView>
         )}
         {route.view === 'looks-for' && (
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <TextView name="What SkyWatch looks for">
             <LooksFor summary={summary} />
-          </div>
+          </TextView>
         )}
         {route.view === 'globe' && (
           <div

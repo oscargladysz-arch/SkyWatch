@@ -17,6 +17,7 @@ import pytest
 from skywatch.history.baselines import BaselineStore
 from skywatch.history.offers import OfferStore
 from skywatch.ingest.plan import (
+    Answered,
     Search,
     SearchWindow,
     current_deals,
@@ -41,6 +42,7 @@ TRIPS = {trip.key: trip for trip in UNIVERSE}
 HOME = ZoneInfo("America/New_York")
 NEW_YORK, PHILADELPHIA, WASHINGTON = ("EWR", "JFK"), ("PHL",), ("IAD", "BWI", "DCA")
 EVERYWHERE = ("EWR", "JFK", "PHL", "IAD", "BWI", "DCA")
+NO_LIMIT: dict[str, Any] = {"trips": {"break_11": {"max_travel_minutes": None}}}
 
 REK, LIM, NCE = (TRIPS[f"{city}:break_8@spring-2027"] for city in ("REK", "LIM", "NCE"))
 TYO = TRIPS["TYO:break_11@spring-2027"]
@@ -231,14 +233,15 @@ def test_the_parts_of_the_year_hold_every_weekend_once_and_differ_by_at_most_one
          [_window("2027-07-05..2027-07-09", "2027-07-11..2027-07-16", "5-9", max_hours=11)]),
         # 11 to 21 days are 10 to 20 nights, less up to three
         ("TYO:break_11@postgrad-2027", "2026-12-22",
-         [_window("2027-05-17..2027-07-06", "2027-05-26..2027-07-16", "7-9"),
-          _window("2027-05-17..2027-07-06", "2027-05-26..2027-07-16", "10-20")]),
+         [_window("2027-05-17..2027-07-06", "2027-05-26..2027-07-16", "7-9", max_hours=24),
+          _window("2027-05-17..2027-07-06", "2027-05-26..2027-07-16", "10-20", max_hours=24)]),
         ("FUN:break_11@postgrad-2027", "2027-07-04",
-         [_window("2027-07-05..2027-07-06", "2027-07-14..2027-07-16", "7-9"),
-          _window("2027-07-05..2027-07-06", "2027-07-14..2027-07-16", "10-11")]),
+         [_window("2027-07-05..2027-07-06", "2027-07-14..2027-07-16", "7-9", max_hours=24),
+          _window("2027-07-05..2027-07-06", "2027-07-14..2027-07-16", "10-11", max_hours=24)]),
         # the last possible trip, Jul 6 to 16 or Jul 9 to 16: one search per day on which the flight home takes off
         ("REK:break_11@postgrad-2027", "2027-07-05",
-         [_window("2027-07-06", "2027-07-16", "1-10", return_hour_to=22), _window("2027-07-06", "2027-07-15", "1-10")]),
+         [_window("2027-07-06", "2027-07-16", "1-10", return_hour_to=22, max_hours=24),
+          _window("2027-07-06", "2027-07-15", "1-10", max_hours=24)]),
         ("LIM:break_8@postgrad-2027", "2027-07-08",
          [_window("2027-07-09", "2027-07-16", "1-7", return_hour_to=16, max_hours=11),
           _window("2027-07-09", "2027-07-15", "1-7", max_hours=11)]),
@@ -263,29 +266,59 @@ def test_11_days_in_spring_are_searched_by_the_day_of_the_flight_home(
 ) -> None:
     trip = replace(TYO, tz=zone, min_travel_minutes=minutes)
     assert _windows(trip) == [
-        _window("2027-03-04", "2027-03-14", "1-10", depart_hour_from=5, **until),
-        _window("2027-03-04", "2027-03-13", "1-10", depart_hour_from=5),
+        _window("2027-03-04", "2027-03-14", "1-10", depart_hour_from=5, max_hours=24, **until),
+        _window("2027-03-04", "2027-03-13", "1-10", depart_hour_from=5, max_hours=24),
     ]
 
 
 def test_a_city_from_which_no_flight_lands_on_the_same_day_gets_one_search() -> None:
     trip = replace(TYO, tz="Pacific/Pago_Pago", min_travel_minutes=1080)
-    assert _windows(trip) == [_window("2027-03-04", "2027-03-13", "1-10", depart_hour_from=5)]
+    assert _windows(trip) == [_window("2027-03-04", "2027-03-13", "1-10", depart_hour_from=5, max_hours=24)]
 
 
-@pytest.mark.parametrize("hour", [0, 5, 17])
-def test_a_window_begins_at_the_first_hour_of_a_class_day_when_it_holds_no_other_day(hour: int) -> None:
-    ctx = make_ctx(NOW.date(), make_settings({"trips": {"first_day_from_hour": hour}}))
+@pytest.mark.parametrize(
+    ("trips", "weekend", "spring_11"),
+    [
+        pytest.param({}, 5, 5, id="later on class days from Washington only"),
+        pytest.param({"class_day_from_hour": dict.fromkeys(EVERYWHERE, 18)}, 5, 18, id="later on class days from everywhere"),
+        pytest.param({"first_day_from_hour": 0, "class_day_from_hour": None}, 0, 0, id="any hour"),
+        pytest.param({"first_day_from_hour": 17, "class_day_from_hour": None}, 17, 17, id="one hour for every first day"),
+    ],
+)
+def test_a_window_begins_at_the_first_hour_that_counts_on_one_of_its_days_at_one_of_its_airports(
+    trips: dict[str, Any], weekend: int, spring_11: int
+) -> None:
+    ctx = make_ctx(NOW.date(), make_settings({"trips": trips}))
     first_hours = {
         slot: {window.depart_hour_from for window in _windows(make_trip(f"REK:{slot}", ctx=ctx), ctx)}
         for slot in ("long_weekend", "break_11@spring-2027", "break_8@spring-2027", "break_11@postgrad-2027")
     }
     assert first_hours == {
-        "long_weekend": {hour},
-        "break_11@spring-2027": {hour},  # Mar 4 only
+        "long_weekend": {weekend},  # Thursdays with and without classes
+        "break_11@spring-2027": {spring_11},  # Mar 4 only, a day with classes
         "break_8@spring-2027": {0},  # Mar 4 to 7
         "break_11@postgrad-2027": {0},
     }
+
+
+@pytest.mark.parametrize(
+    ("limit", "slack", "nights"),
+    [
+        (600, 45, 5),  # both flights together stay below 24 hours, so they take at most two nights
+        (700, 40, 5),
+        (720, 1, 4),  # above them, one more
+        (1440, 0, 4),
+        (2880, 0, 4),
+        (None, 0, 4),
+    ],
+)
+def test_the_shortest_stay_leaves_room_for_the_nights_the_flights_can_take(
+    limit: int | None, slack: int, nights: int
+) -> None:
+    rule = {"max_travel_minutes": limit, "return_slack_minutes": slack}
+    ctx = make_ctx(NOW.date(), make_settings({"trips": {"break_8": rule}}))
+    (window,) = _windows(make_trip("NCE:break_8@postgrad-2027", ctx=ctx), ctx)
+    assert (window.nights_min, window.nights_max) == (nights, 9)
 
 
 # ---- the latest take-off ---------------------------------------------------------------------------
@@ -341,7 +374,6 @@ ALL_WEEKENDS = _weekends("2026-12-24..2027-12-16")
 
 FITS = make_offer(460)
 OTHER_AREA = make_offer(430, home="DCA")  # out from JFK
-OTHER_AREA_TOO = make_offer(431, origin="PHL", home="EWR")
 OTHER_CITY = make_offer(432, dest="OSL")  # from JFK and back
 SLOW_OUT = make_offer(440, minutes=(361, 375))
 SLOW_BACK = make_offer(441, minutes=(345, 406))
@@ -357,35 +389,30 @@ def _but(search: Search, **changes: int) -> Search:
     return replace(search, window=replace(search.window, **changes))
 
 
-def _areas(*areas: tuple[str, ...]) -> list[Search]:
-    return [Search(area, ALL_WEEKENDS) for area in areas]
+BY_AREA = [Search(area, ALL_WEEKENDS) for area in (NEW_YORK, PHILADELPHIA, WASHINGTON)]
+
+
+def _next(trip: Trip, answers: list[Answered], *earlier: Offer, ctx: TripContext = CTX) -> list[Search]:
+    """What follows these answers. `earlier` are the offers that fit in the rounds before."""
+    fitting = [offer for _, answer in answers for offer in answer.offers if misfit(trip, offer, ctx) is None]
+    return follow_ups(trip, answers, [*earlier, *fitting], ctx)
 
 
 ONE_AREA = Search(NEW_YORK, ALL_WEEKENDS)
 
-FOLLOW_UPS: dict[str, tuple[list[tuple[Search, SearchAnswer]], list[Search]]] = {
+FOLLOW_UPS: dict[str, tuple[list[Answered], list[Search]]] = {
     # home areas
-    "back into another home area": ([(PARTS[0], _answer(OTHER_AREA))], _areas(NEW_YORK, WASHINGTON)),
-    "areas of all answers": (
-        [(PARTS[0], _answer(OTHER_AREA)), (PARTS[1], _answer(OTHER_AREA_TOO))],
-        _areas(NEW_YORK, PHILADELPHIA, WASHINGTON),
-    ),
-    "a flight to another city": ([(PARTS[0], _answer(OTHER_CITY))], _areas(NEW_YORK)),
+    "back into another home area": ([(PARTS[0], _answer(OTHER_AREA))], BY_AREA),
+    "a flight to another city": ([(PARTS[0], _answer(OTHER_CITY))], BY_AREA),
     "areas replace the next pages": (
-        [(PARTS[0], _answer(OTHER_AREA, goes_on=500)), (PARTS[1], _answer(WRONG_DAYS, goes_on=450))],
-        _areas(NEW_YORK, WASHINGTON),
+        [(PARTS[0], _answer(WRONG_DAYS, goes_on=450)), (PARTS[1], _answer(OTHER_AREA, goes_on=500))],
+        BY_AREA,
     ),
-    "areas replace a narrower search": (
-        [(PARTS[0], _answer(OTHER_AREA)), (PARTS[1], _answer(SLOW_OUT))],
-        _areas(NEW_YORK, WASHINGTON),
-    ),
-    "areas and too slow in one answer": (
-        [(PARTS[0], _answer(OTHER_AREA, SLOW_OUT, goes_on=500))],
-        _areas(NEW_YORK, WASHINGTON),
-    ),
+    "areas replace a narrower search": ([(PARTS[0], _answer(SLOW_OUT)), (PARTS[1], _answer(OTHER_AREA))], BY_AREA),
+    "areas and too slow in one answer": ([(PARTS[0], _answer(OTHER_AREA, SLOW_OUT, goes_on=500))], BY_AREA),
     "areas after a narrower search": (
         [(_but(PARTS[0], max_hours=6), _answer(OTHER_AREA)), (_but(PARTS[1], price_from=500), _answer())],
-        _areas(NEW_YORK, WASHINGTON),
+        BY_AREA,
     ),
     "another home area after a search of one area": ([(ONE_AREA, _answer(OTHER_AREA))], []),
     "another home area on a further page": ([(_but(PARTS[0], price_from=400), _answer(OTHER_AREA))], []),
@@ -422,69 +449,60 @@ FOLLOW_UPS: dict[str, tuple[list[tuple[Search, SearchAnswer]], list[Search]]] = 
         list(zip(PARTS, (_answer(SLOW_OUT), _answer(WRONG_DAYS), _answer(WRONG_DAYS, goes_on=7), _answer(goes_on=9)))),
         [_but(PARTS[0], max_hours=6), _but(PARTS[2], price_from=7), _but(PARTS[3], price_from=9)],
     ),
-    "one answer holds an offer that fits": (
-        [(PARTS[0], _answer(OTHER_AREA, SLOW_OUT, goes_on=500)), (PARTS[1], _answer(WRONG_DAYS, FITS))],
-        [],
-    ),
 }
 
 
 @pytest.mark.parametrize(("answers", "expected"), FOLLOW_UPS.values(), ids=FOLLOW_UPS)
-def test_the_answers_of_a_round_decide_what_follows(
-    answers: list[tuple[Search, SearchAnswer]], expected: list[Search]
+def test_the_answers_of_a_round_decide_what_follows(answers: list[Answered], expected: list[Search]) -> None:
+    assert _next(WEEKEND, answers) == expected
+
+
+# Once something fits, here for $460, a list is followed only when it can still lead to a cheaper trip: it is full, holds
+# nothing that fits, and goes on below that price.
+WHEN_SOMETHING_FITS: dict[str, tuple[SearchAnswer, list[Search]]] = {
+    "a full list goes on below the price": (_answer(WRONG_DAYS, goes_on=459), [_but(PARTS[0], price_from=459)]),
+    "a full list goes on at the price": (_answer(WRONG_DAYS, goes_on=460), []),
+    "a list that held everything": (_answer(WRONG_DAYS, SLOW_OUT, OTHER_AREA), []),
+    "too slow below the price": (
+        _answer(SLOW_OUT, goes_on=450),
+        [_but(PARTS[0], max_hours=6), _but(PARTS[0], price_from=450)],
+    ),
+    "too slow, and goes on above it": (_answer(SLOW_OUT, goes_on=500), []),
+    "another home area below the price": (_answer(OTHER_AREA, goes_on=450), BY_AREA),
+    "another home area, and goes on above it": (_answer(OTHER_AREA, goes_on=500), []),
+    "a list with a trip that fits is done": (_answer(make_offer(445), goes_on=450), []),
+}
+
+
+@pytest.mark.parametrize(("answer", "expected"), WHEN_SOMETHING_FITS.values(), ids=WHEN_SOMETHING_FITS)
+def test_when_something_fits_only_a_list_that_can_hold_a_cheaper_trip_is_followed(
+    answer: SearchAnswer, expected: list[Search]
 ) -> None:
-    assert follow_ups(WEEKEND, answers, CTX) == expected
+    assert _next(WEEKEND, [(PARTS[0], answer), (PARTS[1], _answer(WRONG_DAYS, FITS))]) == expected  # in the same round
+    assert _next(WEEKEND, [(PARTS[0], answer)], FITS) == expected  # in an earlier one
 
 
 @pytest.mark.parametrize(
-    ("trip", "days", "window"),
+    ("trip", "days", "window", "from_hour"),
     [
-        # where a trip has two planned searches, one search for both days of the flight home or all nights
+        # One search for all days and nights of the trip, however many were planned. Mar 4 is a class day; where it is
+        # the only day to leave, the search begins at the first hour of the area.
         (TYO, ("2027-03-04", "2027-03-14"),
-         _window("2027-03-04", "2027-03-13..2027-03-14", "1-10", depart_hour_from=5)),
+         _window("2027-03-04", "2027-03-13..2027-03-14", "1-10", max_hours=24), {NEW_YORK: 5, PHILADELPHIA: 5, WASHINGTON: 16}),
         (TRIPS["TYO:break_11@postgrad-2027"], ("2027-06-07", "2027-06-18"),
-         _window("2027-05-17..2027-07-06", "2027-05-26..2027-07-16", "7-20")),
+         _window("2027-05-17..2027-07-06", "2027-05-26..2027-07-16", "7-20", max_hours=24), {}),
         (NCE, ("2027-03-04", "2027-03-11"),
-         _window("2027-03-04..2027-03-07", "2027-03-10..2027-03-14", "5-9", max_hours=11)),
+         _window("2027-03-04..2027-03-07", "2027-03-10..2027-03-14", "5-9", max_hours=11), {}),
     ],
     ids=["TYO in spring", "TYO after graduation", "NCE in spring"],
 )
 def test_the_search_of_one_home_area_covers_everything_that_can_fit(
-    trip: Trip, days: tuple[str, str], window: SearchWindow
+    trip: Trip, days: tuple[str, str], window: SearchWindow, from_hour: dict[tuple[str, ...], int]
 ) -> None:
-    other_area = make_offer(700, *days, dest=trip.airports[0], origin="BWI", home="PHL", minutes=(600, 645))
-    answers = [(search, _answer(other_area)) for search in planned_searches(trip, CTX)]
-    found = follow_ups(trip, answers, CTX)
-    assert found[:2] == [Search(PHILADELPHIA, window), Search(WASHINGTON, window)]
-    # a break with one possible day of the return and no limit also gets flights home that land two days later
-    two_days = Search(EVERYWHERE, _window("2027-03-04", "2027-03-12", "1-10", depart_hour_from=5))
-    assert found[2:] == ([two_days] if trip is TYO else [])
-
-
-def test_flights_home_that_land_two_days_later_are_searched_once_and_only_when_nothing_fits() -> None:
-    planned = planned_searches(TYO, CTX)
-    fits = make_offer(700, "2027-03-04", "2027-03-14", dest=TYO.airports[0], minutes=(900, 900))
-    assert follow_ups(TYO, [(planned[0], _answer(fits)), (planned[1], _answer())], CTX) == []
-    (two_days,) = follow_ups(TYO, [(search, _answer()) for search in planned], CTX)
-    assert two_days == Search(EVERYWHERE, _window("2027-03-04", "2027-03-12", "1-10", depart_hour_from=5))
-    assert follow_ups(TYO, [(two_days, _answer())], CTX) == []
-
-
-def test_the_search_for_a_way_home_of_two_days_is_repeated_by_home_area_with_its_own_days() -> None:
-    planned = planned_searches(TYO, CTX)
-    (two_days,) = follow_ups(TYO, [(search, _answer()) for search in planned], CTX)
-    by_area = [replace(two_days, origins=area) for area in (NEW_YORK, PHILADELPHIA)]
-    other_area = make_offer(700, "2027-03-04", "2027-03-14", dest=TYO.airports[0], home="PHL")  # out from JFK
-    assert follow_ups(TYO, [(two_days, _answer(other_area, goes_on=900))], CTX) == by_area
-    assert follow_ups(TYO, [(search, _answer(other_area)) for search in by_area], CTX) == []
-
-    # In its round are also the area searches that the planned ones led to: they go on as usual.
-    first, second = planned
-    whole = replace(first.window, return_from=second.window.return_from, return_hour_to=None)
-    area_search = Search(WASHINGTON, whole)
-    assert follow_ups(TYO, [(area_search, _answer(goes_on=950)), (two_days, _answer(other_area))], CTX) == [
-        _but(area_search, price_from=950),
-        *by_area,
+    other_area = make_offer(700, *days, dest=trip.airports[0], origin="DCA", home="EWR", minutes=(600, 645))
+    assert _next(trip, [(search, _answer(other_area)) for search in planned_searches(trip, CTX)]) == [
+        Search(area, replace(window, depart_hour_from=from_hour.get(area, 0)))
+        for area in (NEW_YORK, PHILADELPHIA, WASHINGTON)
     ]
 
 
@@ -494,22 +512,36 @@ def test_the_search_for_slow_flights_goes_by_the_flight_home_and_its_follow_up_b
     (search,) = planned_searches(trip, ctx)
     assert search.window.max_hours == 12  # 11 h 30 back
     slow = make_offer(700, "2027-03-04", "2027-03-11", minutes=(600, 691))
-    assert follow_ups(trip, [(search, _answer(slow))], ctx) == [_but(search, max_hours=10)]
+    assert _next(trip, [(search, _answer(slow))], ctx=ctx) == [_but(search, max_hours=10)]
 
 
-def test_the_narrower_limit_of_a_break_is_10_hours_and_no_flight_of_a_long_trip_is_too_slow() -> None:
+def test_the_narrower_limit_of_a_break_is_10_hours_and_24_hours_each_way_need_none() -> None:
     (search,) = planned_searches(REK, CTX)
     slow = make_offer(700, "2027-03-04", "2027-03-11", minutes=(601, 645))
-    assert follow_ups(REK, [(search, _answer(slow))], CTX) == [_but(search, max_hours=10)]
+    assert _next(REK, [(search, _answer(slow))]) == [_but(search, max_hours=10)]
     first, _ = planned_searches(TYO, CTX)
-    a_day_late = make_offer(700, "2027-03-04", "2027-03-15", dest="NRT", minutes=(2900, 2900))
-    assert follow_ups(TYO, [(first, _answer(a_day_late, goes_on=800))], CTX) == [_but(first, price_from=800)]
+    too_slow = make_offer(700, "2027-03-04", "2027-03-14", dest="NRT", minutes=(1440, 1441))
+    assert misfit(TYO, too_slow, CTX) == "time"
+    assert _next(TYO, [(first, _answer(too_slow, goes_on=800))]) == [_but(first, price_from=800)]
+    assert _next(TYO, [(first, _answer(too_slow))]) == []
+
+
+def test_a_full_list_goes_on_when_its_flights_leave_before_the_hour_of_their_airport() -> None:
+    first, second = planned_searches(TYO, CTX)
+
+    def at_4_30_pm(airport: str) -> Offer:  # on Mar 4, a class day
+        times, minutes = ("16:30", "20:45", 1), (900, 900)
+        return make_offer(700, "2027-03-04", "2027-03-14", dest="NRT", origin=airport, home=airport, out_times=times, minutes=minutes)
+
+    assert [misfit(TYO, at_4_30_pm(code), CTX) for code in EVERYWHERE] == [None, None, None, "dates", "dates", None]
+    answers = [(first, _answer(at_4_30_pm("IAD"), goes_on=900)), (second, _answer(at_4_30_pm("BWI")))]
+    assert _next(TYO, answers) == [_but(first, price_from=900)]
 
 
 def test_with_one_home_area_nothing_is_searched_by_area() -> None:
     ctx = make_ctx(NOW.date(), make_settings({"home_areas": [EVERYWHERE]}))
     trip = make_trip("REK:long_weekend", ctx=ctx)
-    assert follow_ups(trip, [(search, _answer(OTHER_CITY)) for search in planned_searches(trip, ctx)], ctx) == []
+    assert _next(trip, [(search, _answer(OTHER_CITY)) for search in planned_searches(trip, ctx)], ctx=ctx) == []
 
 
 # ---- the text for the log --------------------------------------------------------------------------
@@ -518,7 +550,8 @@ def test_with_one_home_area_nothing_is_searched_by_area() -> None:
 def test_the_text_of_a_search_says_what_it_asks_for() -> None:
     everywhere = "EWR,JFK,PHL,IAD,BWI,DCA"
     assert str(PARTS[0]) == f"{everywhere} out 2026-12-24..2027-03-18 from 5:00, 2-3 nights, at most 7 h"
-    first, second = planned_searches(TRIPS["LIM:break_11@spring-2027"], CTX)
+    no_limit = make_ctx(NOW.date(), make_settings(NO_LIMIT))
+    first, second = planned_searches(make_trip("LIM:break_11@spring-2027", ctx=no_limit), no_limit)
     assert str(first) == f"{everywhere} out 2027-03-04 from 5:00, back 2027-03-14 until 16:59, 1-10 nights"
     assert str(second) == f"{everywhere} out 2027-03-04 from 5:00, back 2027-03-13, 1-10 nights"
     (search,) = planned_searches(NCE, CTX)
@@ -530,6 +563,7 @@ def test_the_text_of_a_search_says_what_it_asks_for() -> None:
 # ---- nothing that fits is left out -----------------------------------------------------------------
 
 WEDDING = {"id": "wedding", "name": "Wedding", "first_day": "2027-06-10", "last_day": "2027-06-12"}
+FALL = {"id": "fall", "name": "Fall", "first_day": "2027-08-23", "last_day": "2027-12-20"}
 
 
 def _shows(search: Search, offer: Offer) -> bool:
@@ -579,9 +613,9 @@ def _random_offer(rng: random.Random, trip: Trip, ctx: TripContext) -> Offer:
 
 
 def _is_looked_for(trip: Trip, offer: Offer, ctx: TripContext) -> bool:
-    """Whether the searches are meant to find it. They give up flights that take more than two nights off the trip
-    (three without a limit), and flights home that take off, by the calendar of the city, two days before the first
-    possible return or after the last one (a flight over the date line can land the day before it takes off)."""
+    """Whether the searches are meant to find it. They give up flights without a limit that take more than three nights
+    off the trip, and flights home that take off, by the calendar of the city, two days before the first possible
+    return or after the last one (a flight over the date line can land the day before it takes off)."""
     returns = [ret for _, ret in slot_options(trip.slot, ctx)]
     leaves, lands, takes_off, home = (
         date.fromisoformat(text[:10])
@@ -590,7 +624,7 @@ def _is_looked_for(trip: Trip, offer: Offer, ctx: TripContext) -> bool:
     nights_lost = (home - leaves).days - (takes_off - lands).days
     return (
         misfit(trip, offer, ctx) is None
-        and nights_lost <= (3 if trip.max_travel_minutes is None else 2)
+        and (nights_lost <= 3 or trip.max_travel_minutes is not None)
         and min(returns) - timedelta(days=1) <= takes_off <= max(returns)
     )
 
@@ -599,7 +633,11 @@ def _is_looked_for(trip: Trip, offer: Offer, ctx: TripContext) -> bool:
     ("today", "settings"),
     [
         ("2026-12-22", {}),
-        ("2027-02-20", {"trips": {"first_day_from_hour": 17}}),
+        ("2026-12-22", NO_LIMIT),
+        ("2026-12-23", {"trips": {"first_day_from_hour": 17, "break_8": {"max_travel_minutes": 900}}}),
+        ("2027-02-20", {"trips": {"class_day_from_hour": {**dict.fromkeys(EVERYWHERE, 12), "BWI": 4}}}),
+        # the last Thursdays of the year have classes, the ones before them do not
+        ("2026-12-23", {"calendar": {"terms": [FALL]}, "trips": {"class_day_from_hour": dict.fromkeys(EVERYWHERE, 12)}}),
         ("2027-05-20", {"calendar": {"blackouts": [WEDDING]}, "home_areas": [EVERYWHERE]}),
         ("2027-07-04", {}),
         ("2027-07-05", {}),
@@ -610,9 +648,10 @@ def test_whatever_fits_a_trip_gets_through_exactly_one_planned_search(today: str
     ctx = make_ctx(date.fromisoformat(today), make_settings(settings))
     rng = random.Random(today)
     for trip in trip_universe(small_catalog(), ctx):
-        searches, whole = planned_searches(trip, ctx), whole_window(trip, ctx)
+        searches = planned_searches(trip, ctx)
+        by_area = {area: Search(area, whole_window(trip, area, ctx)) for area in ctx.home_areas}
         departs = [depart for depart, _ in slot_options(trip.slot, ctx)]
-        for window in (*(search.window for search in searches), whole):
+        for window in (search.window for search in (*searches, *by_area.values())):
             assert ctx.first_depart <= min(departs) <= window.depart_from <= window.depart_to <= max(departs)
         used = set()
         for _ in range(200):
@@ -622,5 +661,5 @@ def test_whatever_fits_a_trip_gets_through_exactly_one_planned_search(today: str
                 assert len(shown_by) == 1, offer
                 used.update(shown_by)
                 (area,) = (area for area in ctx.home_areas if offer.outbound.origin in area)
-                assert _shows(Search(area, whole), offer)  # the search of one home area shows it too
+                assert _shows(by_area[area], offer)  # the search of one home area shows it too
         assert used == set(searches)  # no search is in vain

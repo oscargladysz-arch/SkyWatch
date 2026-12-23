@@ -292,7 +292,7 @@ def test_a_settings_error_ends_the_run_with_exit_1_and_names_the_problem(
     ("old", "new", "named"),
     [
         ("self_transfer: [BWN,", "self_transfer: [BWN, XYZ,", "XYZ"),
-        ("DCA]", "LGA]", "LGA"),  # in origins and in home_areas
+        ("DCA", "LGA", "LGA"),  # in origins, home_areas and trips.class_day_from_hour
     ],
     ids=["an unknown city", "another home airport"],
 )

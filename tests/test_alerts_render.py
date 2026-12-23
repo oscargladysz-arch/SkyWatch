@@ -50,9 +50,9 @@ DATE_LINE = Offer(
 WITH_STOPS = Offer(
     price_usd=1900,
     outbound=make_flight(
-        "EWR", "FUN", "2027-05-20T17:25", "2027-05-22T14:50", 1765, ("LAX", "NAN"), ("Delta Air Lines", "Fiji Airways")
+        "EWR", "FUN", "2027-05-20T23:25", "2027-05-22T14:50", 1405, ("LAX", "NAN"), ("Delta Air Lines", "Fiji Airways")
     ),
-    inbound=make_flight("FUN", "PHL", "2027-06-06T15:40", "2027-06-06T23:40", 1440, ("NAN",), ("Fiji Airways",)),
+    inbound=make_flight("FUN", "JFK", "2027-06-06T15:40", "2027-06-06T23:40", 1440, ("NAN",), ("Fiji Airways",)),
     bags=None,
     link=KIWI,
 )
@@ -96,8 +96,8 @@ Kiwi.com · Google Flights · SkyWatch""",
 After graduation, 11+ days · cheapest of your six home airports
 $1,900 (usually $2,501, −24%)
 Thu May 20 → Sun Jun 6 · 18 days
-Out: Thu May 20, EWR 5:25 PM → FUN 2:50 PM (+2) · 2 stops · 29 h 25 min · Delta Air Lines, Fiji Airways
-Back: Sun Jun 6, FUN 3:40 PM → PHL 11:40 PM · 1 stop · 24 h · Fiji Airways
+Out: Thu May 20, EWR 11:25 PM → FUN 2:50 PM (+2) · 2 stops · 23 h 25 min · Delta Air Lines, Fiji Airways
+Back: Sun Jun 6, FUN 3:40 PM → JFK 11:40 PM · 1 stop · 24 h · Fiji Airways
 Self-transfer possible
 Kiwi.com · Google Flights · SkyWatch""",
 }
@@ -245,8 +245,8 @@ def test_prices_are_whole_dollars_and_the_drop_is_a_whole_percent(price, median,
 
 
 def test_the_home_airports_are_counted_as_a_word():
-    two = make_settings({"origins": ["JFK", "EWR"], "home_areas": [["EWR", "JFK"]]})
-    assert build_deal_view(make_scored(), CATALOG, two, DASH).home_airports == 2
+    two = {"origins": ["JFK", "EWR"], "home_areas": [["EWR", "JFK"]], "trips": {"class_day_from_hour": None}}
+    assert build_deal_view(make_scored(), CATALOG, make_settings(two), DASH).home_airports == 2
     counts = {1: "one home airport", 2: "two home airports", 10: "ten home airports", 12: "12 home airports"}
     for count, text in counts.items():
         assert shown(telegram_card(view(home_airports=count)))[1] == f"Long weekend · cheapest of your {text}"

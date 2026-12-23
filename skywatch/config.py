@@ -220,6 +220,10 @@ def _check_rules(s: Settings) -> None:
         (0 <= s.search.min_lead_days <= _MAX_DAYS, f"search.min_lead_days must be between 0 and {_MAX_DAYS}"),
         (1 <= s.search.horizon_days <= _MAX_DAYS, f"search.horizon_days must be between 1 and {_MAX_DAYS}"),
     ]
+    rules += [
+        (code in s.origins, f"trips.class_day_from_hour names {code}, which is not in origins")
+        for code, _ in s.trips.class_day_from_hour
+    ]
     counts = [name for name, hint in get_type_hints(KiwiSettings).items() if hint is int and name != "recheck_deals"]
     rules += [(getattr(kiwi, name) >= 1, f"kiwi.{name} must be at least 1") for name in counts]
     rules += [

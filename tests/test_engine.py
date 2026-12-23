@@ -387,7 +387,7 @@ def test_a_trip_carries_its_place_label_limit_and_ticket_rule(tmp_path):
     assert (nice.city, nice.iso2) == ("NCE", "MC")  # the nation it is watched for, not the one it lies in
     assert (nice.slot, nice.trip, nice.break_id) == ("break_8@postgrad-2027", "break_8", "postgrad-2027")
     assert (nice.label, nice.max_travel_minutes, nice.self_transfer) == ("After graduation, 8+ days", 600, False)
-    assert (tuvalu.label, tuvalu.max_travel_minutes, tuvalu.self_transfer) == ("Spring break, 11+ days", None, True)
+    assert (tuvalu.label, tuvalu.max_travel_minutes, tuvalu.self_transfer) == ("Spring break, 11+ days", 1440, True)
     assert (trips[REK].label, trips[REK].max_travel_minutes, trips[REK].break_id) == ("Long weekend", 360, None)
 
 

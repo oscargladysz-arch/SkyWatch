@@ -1,8 +1,8 @@
 """What one run asks for: which trips, in which order, and with which searches (ARCHITECTURE.md §5.4). Pure: no I/O.
 
 The source lists at most 15 round trips per search, and of a wide search it leaves out cheap ones that a narrower
-search shows. So every trip gets a few narrow searches, and their results count together. When nothing fits, the
-answers decide which searches follow.
+search shows. So every trip gets a few narrow searches, and their results count together. Which searches follow is
+decided by the answers.
 """
 
 from __future__ import annotations
@@ -131,83 +131,66 @@ def planned_searches(trip: Trip, ctx: TripContext) -> list[Search]:
     """The searches of a trip, from all home airports; ValueError for a slot without an option today.
 
     A long weekend is searched in parts of the year, a break with one possible day of the return by the day of the
-    flight home, and long trips without a limit on the travel time in two parts by the nights at the destination.
+    flight home, and the longest trips in two parts by the nights at the destination.
     """
     origins = tuple(code for area in ctx.home_areas for code in area)
-    whole = whole_window(trip, ctx)
+    whole = whole_window(trip, origins, ctx)
     options = slot_options(trip.slot, ctx)
     if trip.trip_type == "long_weekend":
         departs = sorted({depart for depart, _ in options})
         windows = [replace(whole, depart_from=part[0], depart_to=part[-1]) for part in _split(departs, WEEKEND_PARTS)]
     elif len({ret for _, ret in options}) == 1:
         windows = _windows_by_return(trip, whole)
-    elif trip.max_travel_minutes is None:
+    elif trip.trip_type == "break_11":
         windows = _windows_by_nights(trip, whole, ctx)
     else:
         windows = [whole]
     return [Search(origins, window) for window in windows]
 
 
-def follow_ups(trip: Trip, answers: Sequence[Answered], ctx: TripContext) -> list[Search]:
-    """The next round of searches for a trip after the answers of the last one; none when something fits.
+def follow_ups(trip: Trip, answers: Sequence[Answered], fitting: Sequence[Offer], ctx: TripContext) -> list[Search]:
+    """The next round of searches for a trip after the answers of the last one. ``fitting`` holds the offers of all
+    rounds so far that fit.
 
-    Where flights home came back into another home area, one search per home area that turned up takes the place of
-    the two kinds that follow here; it covers every day of the trip. Where flights were too slow, the same search
-    follows with the limit of the flight out, so that slower flights do not fill the list. A full list goes on with
-    its next page, because hidden-city tickets, slow flights or trips on other days can fill it before the first one
-    that fits. Where a break has one possible day of the return and no limit on the travel time, one more search
-    follows for flights home that take off two days before that day; it is asked again by home area for that day only.
+    A list with an offer that fits is done, because the next ones cost more. The others are followed as long as nothing
+    fits; after that only a full list is that goes on below the cheapest price so far.
+
+    Where a trip came back into another home area, one search per home area takes the place of all others; it covers
+    every day of the trip, from the first hour that counts at the airports of that area. Where flights were too slow,
+    the same search follows with the limit of the flight out, so that slower flights do not fill the list. A full list
+    goes on with its next page, because hidden-city tickets, slow flights, flights before the first hour of their
+    airport or trips on other days can fill it before the first one that fits.
     """
+    best = min((offer.price_usd for offer in fitting), default=None)
     hours = None if trip.max_travel_minutes is None else math.ceil(trip.max_travel_minutes / 60)
-    whole = whole_window(trip, ctx)
-    day_before = two_days = None
-    if hours is None and whole.return_from is not None:
-        day_before = _flight_home_on(whole, whole.return_from)  # planned only for a break with one day of the return
-        two_days = _flight_home_on(whole, whole.return_from - timedelta(days=1))
-    areas: set[int] = set()
     searches: list[Search] = []
     for search, answer in answers:
+        if best is not None and (answer.next_price is None or answer.next_price >= best):
+            continue  # also every list with an offer that fits: it goes on at its highest price or above
         reasons = [misfit(trip, offer, ctx) for offer in answer.offers]
-        if None in reasons:
-            return []
         window = search.window
         if window.price_from is None:  # a first page
-            found = set() if search.origins in ctx.home_areas else _areas_that_turned_up(answer.offers, reasons, ctx)
-            if found and window == two_days:  # outside the days of `whole`, so it is asked again by home area
-                searches += [replace(search, origins=ctx.home_areas[index]) for index in sorted(found)]
-                continue
-            areas |= found
+            if "airport" in reasons and search.origins not in ctx.home_areas:
+                return [Search(area, whole_window(trip, area, ctx)) for area in ctx.home_areas]
             if "time" in reasons and window.max_hours != hours:
                 searches.append(replace(search, window=replace(window, max_hours=hours)))
         if answer.next_price is not None:
             searches.append(replace(search, window=replace(window, price_from=answer.next_price)))
-    if areas:
-        searches = [Search(ctx.home_areas[index], whole) for index in sorted(areas)]
-    if two_days is not None:
-        searches += [replace(search, window=two_days) for search, _ in answers if search.window == day_before]
     return searches
 
 
-def _areas_that_turned_up(offers: Sequence[Offer], reasons: Sequence[str | None], ctx: TripContext) -> set[int]:
-    """The home areas at both ends of the round trips whose airports do not fit."""
-    ends: set[str] = set()
-    for offer, reason in zip(offers, reasons):
-        if reason == "airport":
-            ends |= {offer.outbound.origin, offer.inbound.dest}
-    return {index for index, area in enumerate(ctx.home_areas) if ends & set(area)}
+def whole_window(trip: Trip, origins: Sequence[str], ctx: TripContext) -> SearchWindow:
+    """One window around the offers from these home airports that can fit today; ValueError for a slot without an
+    option.
 
-
-def whole_window(trip: Trip, ctx: TripContext) -> SearchWindow:
-    """One window around the offers that can fit today; ValueError for a slot without an option.
-
-    Outside it are, for trips without a limit on the travel time, a few with very long flights: those that take more
-    than three nights off the trip, and flights home that land two days after their take-off on the first possible
-    day of the return.
+    Outside it are a few that hardly exist: trips whose flights take more than three nights, flights home that land two
+    days after their take-off on the first possible day of the return, and flights home over the date line that land on
+    the last one, the day before their take-off.
     """
     options = slot_options(trip.slot, ctx)
     if not options:
         raise ValueError(f"slot {trip.slot.id} has no option today")
-    departs = [depart for depart, _ in options]
+    departs = {depart for depart, _ in options}
     limit = trip.return_max_travel_minutes
     window = SearchWindow(
         depart_from=min(departs),
@@ -216,7 +199,7 @@ def whole_window(trip: Trip, ctx: TripContext) -> SearchWindow:
         return_to=None,
         nights_min=1,
         nights_max=1,
-        depart_hour_from=min(first_hour(trip.slot, depart, ctx) for depart in set(departs)),
+        depart_hour_from=min(first_hour(trip.slot, depart, origin, ctx) for depart in departs for origin in origins),
         max_hours=None if limit is None else math.ceil(limit / 60),
     )
     if trip.trip_type == "long_weekend":
@@ -243,10 +226,13 @@ def _nights(trip: Trip, ctx: TripContext) -> tuple[int, int]:
     """The fewest and the most nights at the destination a trip in this break can have.
 
     A trip of N days from home to home has N - 1 nights, less those spent in the air and the days lost by landing
-    later. Each flight can take one night, and without a limit on the travel time a trip can lose one more.
+    later. Each flight can take one night, and one more is lost for each 24 hours, full or begun, that both may take
+    together after the first 24. The search allows for three at most.
     """
     days = [(ret - depart).days + 1 for depart, ret in slot_options(trip.slot, ctx)]
-    lost = 2 if trip.max_travel_minutes is not None else 3
+    lost, out, back = 3, trip.max_travel_minutes, trip.return_max_travel_minutes
+    if out is not None and back is not None:
+        lost = min(lost, 1 + math.ceil((out + back) / (24 * 60)))
     return max(1, min(days) - 1 - lost), max(days) - 1
 
 

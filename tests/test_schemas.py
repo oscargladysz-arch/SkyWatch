@@ -638,6 +638,8 @@ WRONG: list[tuple[str, str, Any]] = [
     ("summary", "/settings/first_day_from_hour", 24),
     ("summary", "/settings/first_day_from_hour", 5.5),
     ("summary", "/settings/searches_per_scrape", 0),
+    ("summary", "/origins/0/class_day_from_hour", 24),
+    ("summary", "/origins/0/class_day_from_hour", 16.5),
     # calendar
     ("summary", "/calendar/note", ""),
     ("summary", "/calendar/note", "x" * 301),
@@ -647,6 +649,7 @@ WRONG: list[tuple[str, str, Any]] = [
     ("summary", "/calendar/slots/0/options", 0),
     ("summary", "/calendar/slots/0/id", "break_9@spring-2027"),
     ("summary", "/calendar/breaks/0/id", "Spring 2027"),
+    ("summary", "/calendar/terms/0/id", "Spring 2027"),
     # references and arcs
     ("summary", "/stats/cheapest/status", "NO_DATA"),
     ("summary", "/stats/cheapest/origin", "LGA"),
@@ -742,6 +745,9 @@ RIGHT: list[tuple[str, str, Any]] = [
     ("summary", "/settings/first_day_from_hour", 0),
     ("summary", "/settings/first_day_from_hour", 23),
     ("summary", "/settings/searches_per_scrape", 1),
+    ("summary", "/origins/0/class_day_from_hour", 0),
+    ("summary", "/origins/5/class_day_from_hour", None),
+    ("summary", "/calendar/terms", []),
     ("summary", "/settings/alert_min_drop_pct", 12.5),
     ("summary", "/calendar/note", None),
     ("summary", "/calendar/note", "x" * 300),

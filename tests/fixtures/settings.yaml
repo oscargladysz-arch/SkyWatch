@@ -15,6 +15,9 @@ search:
 calendar:
   name: GW spring 2027
   note: "Winter break 2026-27 is not configured, so SkyWatch looks for no break trip in it. One entry under calendar.breaks in config/settings.yaml adds it."
+  class_weekdays: [MON, TUE, WED, THU]
+  terms:
+    - {id: spring-classes-2027, name: Spring classes, first_day: 2027-01-11, last_day: 2027-04-28}
   breaks:
     - id: spring-2027
       name: Spring break
@@ -31,13 +34,11 @@ calendar:
 
 trips:
   return_slack_minutes: 45
-  # The first day of a long weekend and of a break counts as a class day: no take-off before this hour on it (0 to
-  # 23, local time; 0 = at any time). 5 leaves out the flights shortly after midnight, for which you would leave home
-  # on Wednesday evening. For trips after your last class set the hour from which you can fly, such as 17.
   first_day_from_hour: 5
+  class_day_from_hour: {IAD: 17, BWI: 17, DCA: 16}
   long_weekend: {enabled: true, depart_weekday: THU, nights: 3, max_travel_minutes: 360}
   break_8:      {enabled: true, days_min: 8,  days_max: 10, max_travel_minutes: 600}
-  break_11:     {enabled: true, days_min: 11, days_max: 21, max_travel_minutes: null}
+  break_11:     {enabled: true, days_min: 11, days_max: 21, max_travel_minutes: 1440, return_slack_minutes: 0}
 
 kiwi:
   enabled: true

@@ -18,14 +18,18 @@ search:
   min_lead_days: 1           # a trip leaves on or after today + 1 day (UTC)
 
 # The owner's calendar. A break is a window in which a break trip may take place: the first take-off at home and
-# the last landing at home are both inside. A blackout is a window in which no day of any trip may fall. All dates
-# are calendar days, the first and the last one included.
-# Ids match ^[a-z0-9-]+$ and are part of trip keys: do not rename a break that has data.
+# the last landing at home are both inside. A blackout is a window in which no day of any trip may fall. A term is a
+# window with classes on the class_weekdays; in a break only the first day still has them. On a day with classes some
+# home airports count only from a later hour (trips.class_day_from_hour). All dates are calendar days, the first and
+# the last one included. Ids match ^[a-z0-9-]+$ and are part of trip keys: do not rename a break that has data.
 calendar:
   name: GW spring 2027
   # Plain text, shown under the breaks in the dashboard; null = no remark. SkyWatch never updates it, so
   # change it when you add a break.
   note: "Winter break 2026-27 is not configured, so SkyWatch looks for no break trip in it. One entry under calendar.breaks in config/settings.yaml adds it."
+  class_weekdays: [MON, TUE, WED, THU]
+  terms:
+    - {id: spring-classes-2027, name: Spring classes, first_day: 2027-01-11, last_day: 2027-04-28}
   breaks:
     - id: spring-2027
       name: Spring break
@@ -42,19 +46,21 @@ calendar:
 
 # Trip types. Days run from home to home: from the day of the first take-off to the day of the last landing, both
 # included. max_travel_minutes limits the total travel time of one direction, layovers included; null = no limit.
-# The flight home gets return_slack_minutes more. A long weekend leaves on depart_weekday and is back home
-# `nights` days later.
-# Another rule (dates, limits, home areas, blackouts) starts the trips it concerns again, without their stored
+# The flight home gets return_slack_minutes more, the number of the trip type if it has one. A long weekend leaves on
+# depart_weekday and is back home `nights` days later.
+# Another rule (dates, hours, limits, home areas, blackouts) starts the trips it concerns again, without their stored
 # prices and history (SETUP.md §9).
 trips:
   return_slack_minutes: 45
-  # The first day of a long weekend and of a break counts as a class day: no take-off before this hour on it (0 to
-  # 23, local time; 0 = at any time). 5 leaves out the flights shortly after midnight, for which you would leave home
-  # on Wednesday evening. For trips after your last class set the hour from which you can fly, such as 17.
+  # No take-off before this hour on the first day of a long weekend and of a break (0 to 23, local time; 0 = at any
+  # time). 5 leaves out the flights shortly after midnight, for which you would leave home the evening before.
   first_day_from_hour: 5
+  # Another hour for some home airports when that first day has classes: the last class ends at 2 PM in Washington,
+  # then come the way to the airport and the check-in. An airport that is not listed keeps first_day_from_hour.
+  class_day_from_hour: {IAD: 17, BWI: 17, DCA: 16}
   long_weekend: {enabled: true, depart_weekday: THU, nights: 3, max_travel_minutes: 360}
   break_8:      {enabled: true, days_min: 8,  days_max: 10, max_travel_minutes: 600}
-  break_11:     {enabled: true, days_min: 11, days_max: 21, max_travel_minutes: null}
+  break_11:     {enabled: true, days_min: 11, days_max: 21, max_travel_minutes: 1440, return_slack_minutes: 0}
 
 # The one fare source: Kiwi.com's public flight search for AI assistants (§5). No key, one request at a time.
 kiwi:
@@ -63,7 +69,7 @@ kiwi:
   user_agent: "SkyWatch/1.0 (personal flight-deal monitor)"
   timeout_seconds: 60        # per wait for the server; an answer not complete this long after sending does not count
   min_gap_seconds: 3         # pause between two requests
-  max_requests_per_run: 250  # searches per run; a trip takes 1 to 4 of them, and a few more when nothing fits
+  max_requests_per_run: 250  # searches per run; a trip takes 1 to 4 of them, and sometimes a few more
   time_budget_seconds: 1200  # counted from the first request; checked before each request
   max_error_streak: 5        # failed requests in a row that stop the run
   recheck_deals: 15          # the best current deals, which every run checks again

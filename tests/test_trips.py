@@ -24,6 +24,7 @@ from skywatch.catalog import catalog_from_dict, load_catalog
 from skywatch.models import TRIP_TYPES, Offer
 from skywatch.paths import ROOT, TARGETS_PATH
 from skywatch.trips import (
+    WEEKDAY_NAMES,
     BreakRule,
     Calendar,
     LongWeekendRule,
@@ -58,6 +59,7 @@ WEEKEND, SPRING_8, SPRING_11, SUMMER_8, SUMMER_11 = SLOT_IDS = (
     "break_11@postgrad-2027",
 )
 BREAK_8 = (SPRING_8, SUMMER_8)
+AFTER_CLASS = (WEEKEND, SPRING_8, SPRING_11)  # the slots whose trips can leave on a class day
 # Their long weekends touch fall finals, spring finals and commencement weekend.
 BLACKOUT_THURSDAYS = tuple(D(d) for d in ("2026-12-10", "2026-12-17", "2027-04-29", "2027-05-06", "2027-05-13"))
 LONG_WEEKEND_CITIES = frozenset("UIO PBM BZE SAL PTY HAV MBJ ANU BGI DOM GND SKB SLU SVD REK".split())
@@ -283,11 +285,52 @@ def test_the_options_agree_with_a_check_day_by_day_for_random_calendars() -> Non
     assert total > 1000
 
 
+# The first hour on a day with classes: only the airports around Washington have their own.
+CLASS_HOURS = {"EWR": 5, "JFK": 5, "PHL": 5, "IAD": 17, "BWI": 17, "DCA": 16}
+NO_TERM: dict[str, Any] = {"calendar": {"terms": []}}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "weekdays"),
+    [
+        ({}, ("MON", "TUE", "WED", "THU")),
+        ({"calendar": {"class_weekdays": ["TUE", "FRI"]}}, ("TUE", "FRI")),
+        ({"calendar": {"class_weekdays": list(WEEKDAY_NAMES)}}, WEEKDAY_NAMES),
+        (NO_TERM, ()),
+    ],
+    ids=["Monday to Thursday", "two days", "every day", "no term"],
+)
+def test_a_class_day_is_one_of_its_weekdays_in_a_term_and_not_in_a_break_that_has_begun(
+    overrides: dict[str, Any], weekdays: tuple[str, ...]
+) -> None:
+    calendar, days = context(overrides).calendar, days_between(D("2027-01-01"), D("2027-06-30"))
+    term, in_break = days_between(D("2027-01-11"), D("2027-04-28")), days_between(D("2027-03-05"), D("2027-03-14"))
+    expected = [day for day in term if day not in in_break and WEEKDAY_NAMES[day.weekday()] in weekdays]
+    assert [day for day in days if calendar.is_class_day(day)] == expected
+
+
 def test_the_first_hour_holds_on_the_first_day_of_a_long_weekend_and_of_a_break() -> None:
-    assert first_hour(SLOTS[WEEKEND], D("2027-05-20"), CTX) == 5
-    assert [first_hour(SLOTS[SPRING_8], D(d), CTX) for d in ("2027-03-04", "2027-03-05")] == [5, 0]
+    def hours(slot: str, *days: str) -> list[set[int]]:
+        return [{first_hour(SLOTS[slot], D(day), code, ctx) for code in CLASS_HOURS} for day in days]
+
+    ctx = context(NO_TERM)
+
+    assert hours(WEEKEND, "2027-04-08", "2027-05-20") == [{5}, {5}]
+    assert hours(SPRING_8, "2027-03-04", "2027-03-05") == [{5}, {0}]
     # May 20 is a Thursday, on which a long weekend starts, but not the first day of this break.
-    assert [first_hour(SLOTS[SUMMER_11], D(d), CTX) for d in ("2027-05-17", "2027-05-20")] == [5, 0]
+    assert hours(SUMMER_11, "2027-05-17", "2027-05-20") == [{5}, {0}]
+
+
+def test_on_a_class_day_the_first_hour_is_that_of_the_airport() -> None:
+    def hours(slot: str, day: str) -> dict[str, int]:
+        return {code: first_hour(SLOTS[slot], D(day), code, CTX) for code in CLASS_HOURS}
+
+    assert hours(WEEKEND, "2027-01-14") == hours(WEEKEND, "2027-04-22") == CLASS_HOURS
+    assert hours(WEEKEND, "2027-03-04") == hours(SPRING_8, "2027-03-04") == hours(SPRING_11, "2027-03-04") == CLASS_HOURS
+    # Before the term, inside spring break, after the term, and the first day of a break without classes.
+    for slot, day in ((WEEKEND, "2027-01-07"), (WEEKEND, "2027-03-11"), (WEEKEND, "2027-04-29"), (SUMMER_8, "2027-05-17")):
+        assert hours(slot, day) == dict.fromkeys(CLASS_HOURS, 5), (slot, day)
+    assert hours(SPRING_8, "2027-03-05") == dict.fromkeys(CLASS_HOURS, 0)
 
 
 # ---- what an offer must fulfil ---------------------------------------------------------------------
@@ -322,6 +365,9 @@ def test_a_trip_uses_airports_of_the_city_not_always_the_same_one() -> None:
     assert [ends("AEY", "AEY"), ends("AEY", "KEF"), ends("KEF", "AEY")] == ["airport"] * 3
 
 
+MAY = {"depart": "2027-05-20", "back": "2027-05-23"}  # a long weekend without a class on the Thursday
+
+
 @pytest.mark.parametrize(
     ("offer", "expected"),
     [
@@ -331,15 +377,15 @@ def test_a_trip_uses_airports_of_the_city_not_always_the_same_one() -> None:
         pytest.param({"depart": "2027-04-09", "back": "2027-04-12"}, "dates", id="Friday to Monday"),
         pytest.param({"back": "2027-04-10"}, "dates", id="home on Saturday"),
         pytest.param({"depart": "2027-04-29", "back": "2027-05-02"}, "dates", id="into spring finals"),
-        pytest.param({"depart": "2027-05-20", "back": "2027-05-23"}, None, id="after commencement"),
+        pytest.param(MAY, None, id="after commencement"),
         pytest.param({"back_times": ("21:50", "23:59", 0)}, None, id="lands on Sunday at 23:59"),
         pytest.param({"back": "2027-04-12", "back_times": ("21:55", "00:05", 1)}, "dates", id="lands on Monday, 00:05"),
         pytest.param({"back_times": ("23:55", "02:10", 1)}, "dates", id="takes off on Saturday, lands on Sunday"),
         pytest.param({"back_times": ("00:05", "02:20", 0)}, None, id="takes off on Sunday at 00:05"),
         pytest.param({"back_times": ("00:20", "23:40", -1)}, "dates", id="takes off on Monday, lands on Sunday"),
-        pytest.param({"out_times": ("00:05", "09:50", 0)}, "dates", id="leaves at 00:05"),
-        pytest.param({"out_times": ("04:59", "14:44", 0)}, "dates", id="leaves at 04:59"),
-        pytest.param({"out_times": ("05:00", "14:45", 0)}, None, id="leaves at 05:00"),
+        pytest.param({**MAY, "out_times": ("00:05", "09:50", 0)}, "dates", id="leaves at 00:05"),
+        pytest.param({**MAY, "out_times": ("04:59", "14:44", 0)}, "dates", id="leaves at 04:59"),
+        pytest.param({**MAY, "out_times": ("05:00", "14:45", 0)}, None, id="leaves at 05:00"),
         pytest.param({"out_times": ("23:59", "09:44", 1)}, None, id="leaves at 23:59"),
         pytest.param({"minutes": (360, 405)}, None, id="360 minutes out, 405 back"),
         pytest.param({"minutes": (361, 405)}, "time", id="361 minutes out"),
@@ -379,7 +425,9 @@ def test_the_offers_that_fit_8_days_of_spring_break(
 @pytest.mark.parametrize(
     ("back", "offer", "expected"),
     [
-        pytest.param("14", {"minutes": (2400, 2600)}, None, id="no travel time is too long"),
+        pytest.param("14", {"minutes": (1440, 1440)}, None, id="24 hours each way"),
+        pytest.param("14", {"minutes": (1441, 900)}, "time", id="a minute longer out"),
+        pytest.param("14", {"minutes": (900, 1441)}, "time", id="a minute longer back"),
         pytest.param("13", {}, "dates", id="10 days"),
         pytest.param("14", {"back_times": ("11:05", "10:50", 0)}, None, id="lands before it takes off, by the clock"),
         pytest.param("14", {"back_times": ("00:05", "23:35", -1)}, None, id="takes off on March 15, lands on March 14"),
@@ -391,6 +439,13 @@ def test_the_offers_across_the_date_line_that_fit_11_days_of_spring_break(
 ) -> None:
     dates = {"depart": "2027-03-04", "back": f"2027-03-{back}"}
     assert reason("TYO:break_11@spring-2027", dest="HND", **dates, **offer) == expected
+
+
+def test_without_a_limit_no_travel_time_is_too_long() -> None:
+    ctx = context({"trips": {"break_11": {"max_travel_minutes": None}}})
+    slow = make_offer(900, "2027-03-04", "2027-03-14", dest="HND", minutes=(2400, 2600))
+    assert misfit(make_trip("TYO:break_11@spring-2027", ctx=ctx), slow, ctx) is None
+    assert misfit(make_trip("TYO:break_11@spring-2027"), slow, CTX) == "time"
 
 
 @pytest.mark.parametrize(
@@ -412,12 +467,34 @@ def test_the_first_reason_counts_airport_before_dates_before_time(offer: dict[st
     ("hour", "take_off", "expected"),
     [(0, "00:00", None), (17, "16:59", "dates"), (17, "17:00", None), (23, "22:59", "dates"), (23, "23:00", None)],
 )
-def test_the_first_hour_of_a_class_day_is_a_setting(hour: int, take_off: str, expected: str | None) -> None:
-    ctx = context({"trips": {"first_day_from_hour": hour}})
+def test_the_first_hour_of_a_first_day_is_a_setting(hour: int, take_off: str, expected: str | None) -> None:
+    ctx = context({**NO_TERM, "trips": {"first_day_from_hour": hour}})
     times = (take_off, "08:55", 1)
     assert reason("REK:long_weekend", ctx, out_times=times) == expected
     first_day = {"depart": "2027-03-04", "back": "2027-03-11"}
     assert reason("LIM:break_8@spring-2027", ctx, dest="LIM", out_times=times, **first_day) == expected
+
+
+@pytest.mark.parametrize(
+    ("origin", "too_early", "first"),
+    [("DCA", "15:59", "16:00"), ("IAD", "16:59", "17:00"), ("BWI", "16:59", "17:00")]
+    + [(code, "04:59", "05:00") for code in ("PHL", "EWR", "JFK")],
+)
+def test_on_a_class_day_a_trip_leaves_from_the_hour_of_its_airport(origin: str, too_early: str, first: str) -> None:
+    def found(trip: str, depart: str, back: str, take_off: str, **offer: Any) -> str | None:
+        times = {"depart": depart, "back": back, "out_times": (take_off, "08:55", 1), "origin": origin}
+        return reason(trip, **times, **offer)
+
+    weekends = [("REK:long_weekend", "2027-04-08", "2027-04-11", {}), ("REK:long_weekend", "2027-03-04", "2027-03-07", {})]
+    lima = {"dest": "LIM"}
+    breaks = [(f"LIM:{SPRING_8}", "2027-03-04", "2027-03-11", lima), (f"LIM:{SPRING_11}", "2027-03-04", "2027-03-14", lima)]
+    for trip, depart, back, offer in weekends + breaks:
+        assert found(trip, depart, back, too_early, **offer) == "dates", (trip, depart)
+        assert found(trip, depart, back, first, **offer) is None, (trip, depart)
+    # Days without class: the Thursday in spring break, one in summer, and the second day of the break.
+    assert found("REK:long_weekend", "2027-03-11", "2027-03-14", "05:00") is None
+    assert found("REK:long_weekend", "2027-05-20", "2027-05-23", "04:59") == "dates"
+    assert found(f"LIM:{SPRING_8}", "2027-03-05", "2027-03-12", "00:05", **lima) is None
 
 
 def test_a_break_trip_keeps_clear_of_a_blackout_inside_the_break() -> None:
@@ -446,11 +523,14 @@ def reference_misfit(slot: str, offer: Offer, options: list[tuple[date, date]]) 
     leaves, lands = datetime.fromisoformat(out.departs), datetime.fromisoformat(back.arrives)
     if (leaves.date(), lands.date()) not in options:
         return "dates"
-    if (slot == WEEKEND or leaves.date() == D("2027-03-04")) and leaves.time() < time(5, 0):
+    after_class = {"IAD": time(17), "BWI": time(17), "DCA": time(16)}
+    class_day = leaves.date() != D("2027-03-11")  # that Thursday is in spring break
+    earliest = after_class.get(out.origin, time(5)) if class_day else time(5)
+    if (slot == WEEKEND or leaves.date() == D("2027-03-04")) and leaves.time() < earliest:
         return "dates"
     if slot == WEEKEND and datetime.fromisoformat(back.departs).date() != lands.date():
         return "dates"
-    limits = {WEEKEND: (360, 405), SPRING_8: (600, 645), SPRING_11: (9999, 9999)}[slot]
+    limits = {WEEKEND: (360, 405), SPRING_8: (600, 645), SPRING_11: (1440, 1440)}[slot]
     return "time" if out.minutes > limits[0] or back.minutes > limits[1] else None
 
 
@@ -458,12 +538,14 @@ def test_misfit_agrees_with_a_second_reading_of_the_rules_for_random_offers() ->
     ctx = context({"search": {"horizon_days": 50}}, today="2027-03-01")
     rng = random.Random(2027)
     homes = ("EWR", "JFK", "PHL", "IAD", "BWI", "DCA", "HPN")
+    take_offs = ("00:05", "04:59", "05:00", "15:59", "16:00", "16:59", "17:00", "23:59")
     seen: Counter[tuple[str, str | None]] = Counter()
-    fitting = {WEEKEND: ("2027-04-08", "2027-04-11"), SPRING_8: ("2027-03-04", "2027-03-12")}
-    for slot, (depart, back) in {**fitting, SPRING_11: ("2027-03-04", "2027-03-14")}.items():
+    fitting = [(WEEKEND, "2027-04-08", "2027-04-11"), (WEEKEND, "2027-03-11", "2027-03-14")]
+    fitting += [(SPRING_8, "2027-03-04", "2027-03-12"), (SPRING_11, "2027-03-04", "2027-03-14")]
+    for slot, depart, back in fitting:
         trip = make_trip(f"REK:{slot}", ctx=ctx)
         options = reference_options(trip.slot, ctx)
-        for _ in range(1500):
+        for _ in range(2500):
             changes: dict[str, Any] = {
                 "origin": rng.choice(homes),
                 "home": rng.choice(homes),
@@ -471,16 +553,16 @@ def test_misfit_agrees_with_a_second_reading_of_the_rules_for_random_offers() ->
                 "leave_from": rng.choice(("KEF", "RKV", "AEY")),
                 "depart": str(D(depart) + timedelta(days=rng.randrange(-1, 2))),
                 "back": str(D(back) + timedelta(days=rng.randrange(-1, 2))),
-                "out_times": (rng.choice(("00:05", "04:59", "05:00", "23:59")), "12:00", 1),
+                "out_times": (rng.choice(take_offs), "12:00", 1),
                 "back_times": rng.choice((("00:05", "23:35", -1), ("11:05", "10:50", 0), ("23:55", "02:10", 1))),
-                "minutes": (rng.choice((360, 361, 600, 601)), rng.choice((405, 406, 645, 646))),
+                "minutes": (rng.choice((360, 361, 600, 601, 1440, 1441)), rng.choice((405, 406, 645, 646, 1440, 1441))),
             }
             picked = {key: changes[key] for key in rng.sample(sorted(changes), rng.randrange(4))}
             offer = make_offer(**{"depart": depart, "back": back, "leave_from": "KEF", **picked})
             expected = reference_misfit(slot, offer, options)
             assert misfit(trip, offer, ctx) == expected, (slot, picked)
             seen[slot, expected] += 1
-    assert len(seen) == 11 and min(seen.values()) > 50, seen  # every reason for every slot; break_11 has no limit
+    assert len(seen) == 12 and min(seen.values()) > 40, seen  # every reason for every slot
 
 
 # ---- eligibility ---------------------------------------------------------------------------------
@@ -513,7 +595,7 @@ def test_eligibility_at_the_limits() -> None:
     assert eligible_trip_types(5047.5, rules) == ("break_8", "break_11")  # 361
     assert eligible_trip_types(8632.5, rules) == ("break_8", "break_11")  # 600
     assert eligible_trip_types(8647.5, rules) == ("break_11",)  # 601
-    assert eligible_trip_types(20000, rules) == ("break_11",)  # no limit
+    assert eligible_trip_types(20000, rules) == ("break_11",)  # 1357 minutes to the other side of the earth
     off = replace(rules, long_weekend=LongWeekendRule(enabled=False), break_11=BreakRule(False, 11, 21, None))
     assert eligible_trip_types(0, off) == ("break_8",)
     assert eligible_trip_types(20000, off) == ()
@@ -557,7 +639,7 @@ def test_a_trip_carries_the_facts_of_its_city_and_the_rules_of_its_trip_type() -
     assert (rek.max_travel_minutes, rek.return_max_travel_minutes, rek.self_transfer) == (360, 405, False)
     assert (lim.max_travel_minutes, lim.return_max_travel_minutes, lim.tz) == (600, 645, "America/Lima")
     fun = trips["FUN:break_11@postgrad-2027"]
-    assert (fun.max_travel_minutes, fun.return_max_travel_minutes, fun.self_transfer) == (None, None, True)
+    assert (fun.max_travel_minutes, fun.return_max_travel_minutes, fun.self_transfer) == (1440, 1440, True)
 
 
 def test_the_home_zones_are_the_zones_of_the_home_airports_each_once() -> None:
@@ -629,10 +711,26 @@ def with_blackout(first: str, last: str) -> dict[str, Any]:
     return {"calendar": {"blackouts": [*BLACKOUTS, closed(first, last)]}}
 
 
+def with_terms(*terms: tuple[str, str]) -> dict[str, Any]:
+    return {"calendar": {"terms": [closed(first, last, f"term-{n}") for n, (first, last) in enumerate(terms)]}}
+
+
 def test_a_query_is_12_hexadecimal_digits_and_belongs_to_one_trip() -> None:
     found = [t.query for t in trip_universe(CATALOG, CTX)]
     assert all(re.fullmatch("[0-9a-f]{12}", query) for query in found)
     assert len(set(found)) == 363
+
+
+def test_the_queries_of_the_tests_settings_stay_as_they_are() -> None:
+    """A trip with another query starts again without its prices and history. So a new way to write the fingerprint has
+    to be meant: change these texts only together with the rules, or when every trip may start again."""
+    assert {key: query for key, query in QUERIES.items() if key.startswith("REK:")} == {
+        "REK:long_weekend": "f2264cfa5405",
+        "REK:break_8@spring-2027": "a7ee07a17300",
+        "REK:break_11@spring-2027": "ba0d9c8253a8",
+        "REK:break_8@postgrad-2027": "a78770e89d06",
+        "REK:break_11@postgrad-2027": "3987714f226e",
+    }
 
 
 @pytest.mark.parametrize(
@@ -647,12 +745,15 @@ def test_a_query_is_12_hexadecimal_digits_and_belongs_to_one_trip() -> None:
         # The flight home of a long weekend may still take 405 minutes, the flight out 15 more than now.
         ({"trips": {"return_slack_minutes": 30, "long_weekend": {"max_travel_minutes": 375}}}, (WEEKEND, *BREAK_8)),
         ({"trips": {"break_8": {"max_travel_minutes": 601}}}, BREAK_8),
-        ({"trips": {"break_11": {"max_travel_minutes": 3000}}}, (SPRING_11, SUMMER_11)),
-        ({"trips": {"return_slack_minutes": 46}}, (WEEKEND, *BREAK_8)),  # break_11 has no limit
+        ({"trips": {"break_11": {"max_travel_minutes": 1441}}}, (SPRING_11, SUMMER_11)),
+        ({"trips": {"break_11": {"return_slack_minutes": 1}}}, (SPRING_11, SUMMER_11)),
+        ({"trips": {"return_slack_minutes": 46}}, (WEEKEND, *BREAK_8)),  # break_11 has its own
         ({"trips": {"break_8": {"days_min": 9}}}, BREAK_8),
         ({"trips": {"break_8": {"days_max": 9}}}, BREAK_8),
         ({"trips": {"break_11": {"days_max": 20}}}, (SPRING_11, SUMMER_11)),
-        ({"calendar": {"breaks": [{**SPRING_DAYS, "first_day": "2027-03-03"}, SUMMER_DAYS]}}, (SPRING_8, SPRING_11)),
+        # Then March 4 is a day in the break and no class day, for the long weekends too.
+        ({"calendar": {"breaks": [{**SPRING_DAYS, "first_day": "2027-03-03"}, SUMMER_DAYS]}}, AFTER_CLASS),
+        ({"calendar": {"breaks": [{**SPRING_DAYS, "last_day": "2027-03-13"}, SUMMER_DAYS]}}, (SPRING_8,)),
         ({"calendar": {"breaks": [SPRING_DAYS, {**SUMMER_DAYS, "last_day": "2027-07-15"}]}}, (SUMMER_8, SUMMER_11)),
         ({"calendar": {"blackouts": BLACKOUTS[1:]}}, (WEEKEND,)),
         (with_blackout("2027-04-10", "2027-04-10"), (WEEKEND,)),
@@ -661,6 +762,17 @@ def test_a_query_is_12_hexadecimal_digits_and_belongs_to_one_trip() -> None:
         (with_blackout("2027-03-14", "2027-03-20"), (WEEKEND, SPRING_8)),
         (with_blackout("2027-03-15", "2027-03-20"), (WEEKEND,)),  # starts the day after spring break
         (with_blackout("2027-06-01", "2027-06-02"), (WEEKEND, SUMMER_8, SUMMER_11)),
+        # Class days concern the trips that can leave on one. Those after graduation keep their prices.
+        (NO_TERM, AFTER_CLASS),
+        ({"calendar": {"class_weekdays": ["MON", "TUE", "WED"]}}, AFTER_CLASS),
+        *[({"trips": {"class_day_from_hour": {code: CLASS_HOURS[code] + 1}}}, AFTER_CLASS) for code in CLASS_HOURS],
+        ({"trips": {"class_day_from_hour": {"BWI": 16, "DCA": 17}}}, AFTER_CLASS),  # swapped
+        (with_terms(("2027-01-11", "2027-03-03")), AFTER_CLASS),
+        (with_terms(("2027-01-11", "2027-04-21")), (WEEKEND,)),  # without April 22
+        (with_terms(("2027-01-15", "2027-04-28")), (WEEKEND,)),  # without January 14
+        (with_terms(("2027-01-15", "2027-04-29")), (WEEKEND,)),  # as many Thursdays, but not the same
+        (with_terms(("2027-01-11", "2027-04-28"), ("2027-09-02", "2027-09-02")), (WEEKEND,)),
+        (with_terms(("2027-01-11", "2027-05-17")), (WEEKEND, SUMMER_8, SUMMER_11)),  # the first day of a break
     ],
     ids=lambda value: json.dumps(value)[:90] if isinstance(value, dict) else "",
 )
@@ -685,6 +797,10 @@ BUDGET = dict(
         {"calendar": {"breaks": [{**SUMMER_DAYS, "name": "Summer"}, {**SPRING_DAYS, "name": "March"}]}},
         {"calendar": {"blackouts": [{**b, "id": f"x-{n}", "name": "x"} for n, b in enumerate(reversed(BLACKOUTS))]}},
         {"calendar": {"breaks": [SPRING_DAYS, SUMMER_DAYS, closed("2027-08-01", "2027-08-05", "short")]}},
+        with_terms(("2027-01-08", "2027-04-26")),  # the same Thursdays
+        with_terms(("2027-03-01", "2027-04-28"), ("2027-01-11", "2027-02-28")),
+        with_terms(("2027-01-11", "2027-04-28"), ("2027-02-01", "2027-03-01")),  # one lies in the other
+        {"calendar": {"class_weekdays": ["THU", "FRI"]}},  # trips leave on no other class day than a Thursday
         {"home_areas": [["DCA", "IAD", "BWI"], ["JFK", "EWR"], ["PHL"]]},
         {"kiwi": BUDGET},
         {"state": {"fare_ttl_hours": 24}, "history": {"min_baseline_days": 9, "window_days": 90}},
@@ -695,6 +811,18 @@ BUDGET = dict(
 )
 def test_names_order_and_the_search_budget_do_not_change_a_query(overrides: dict[str, Any]) -> None:
     assert queries(overrides) == QUERIES
+
+
+def test_a_term_does_not_concern_long_weekends_that_leave_on_a_day_without_class() -> None:
+    fridays = {"trips": {"long_weekend": {"depart_weekday": "FRI"}}}
+    key = f"REK:{WEEKEND}"
+    assert queries(fridays)[key] == queries({**NO_TERM, **fridays})[key] != QUERIES[key]
+
+
+@pytest.mark.parametrize("hours", [None, dict.fromkeys(CLASS_HOURS, 5)], ids=["none", "that of every first day"])
+def test_class_days_change_no_query_while_no_airport_has_another_hour_on_them(hours: dict[str, int] | None) -> None:
+    usual = {"trips": {"class_day_from_hour": hours}}
+    assert queries({**usual, **NO_TERM}) == queries(usual) == queries({"trips": {"class_day_from_hour": None}})
 
 
 def test_the_id_of_a_break_does_not_change_a_query() -> None:

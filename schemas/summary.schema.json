@@ -310,7 +310,8 @@
         "short_name",
         "metro",
         "lat",
-        "lon"
+        "lon",
+        "class_day_from_hour"
       ],
       "properties": {
         "iata": {
@@ -334,6 +335,18 @@
           "type": "number",
           "minimum": -180,
           "maximum": 180
+        },
+        "class_day_from_hour": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 23
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -346,6 +359,7 @@
         "first_depart",
         "last_return",
         "trip_types",
+        "terms",
         "breaks",
         "blackouts",
         "note",
@@ -371,6 +385,12 @@
           },
           "minItems": 3,
           "maxItems": 3
+        },
+        "terms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CalendarWindow"
+          }
         },
         "breaks": {
           "type": "array",

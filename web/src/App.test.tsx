@@ -135,6 +135,19 @@ describe('App', () => {
     expect(document.title).toBe('Telemetry & Health · SkyWatch')
   })
 
+  it('keeps the other views when What SkyWatch looks for cannot show the data', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockFetch({ summary: { body: { ...summary, calendar: { ...summary.calendar, breaks: null } } } })
+    window.location.hash = '#looks-for'
+    render(<App />)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not load What SkyWatch looks for')
+    expect(alert).toHaveTextContent('The other views keep working.')
+    await userEvent.click(screen.getByRole('link', { name: 'Deal globe' }))
+    expect(await screen.findByTestId(`nation-row-${summary.nations[0].iso2}`)).toBeInTheDocument()
+    log.mockRestore()
+  })
+
   it('opens What SkyWatch looks for from #looks-for', async () => {
     mockFetch()
     window.location.hash = '#looks-for'

@@ -289,15 +289,15 @@ function yamlNumber(key: string): number {
   return Number(match[1])
 }
 
-/** The value of a line `key: [ABC, ...]`: a list of codes, or of such lists. */
+/** The value of a line `key: [ABC, ...]` or `key: {ABC: 1, ...}`: codes, lists of codes, or numbers by code. */
 const yamlCodes = (key: string): unknown =>
-  JSON.parse((new RegExp(`^\\s*${key}:\\s*(\\[.*\\])`, 'm').exec(yamlText)?.[1] ?? 'null').replace(/[A-Z]{3}/g, '"$&"'))
+  JSON.parse((new RegExp(`^\\s*${key}:\\s*([[{].*[\\]}])`, 'm').exec(yamlText)?.[1] ?? 'null').replace(/[A-Z]{3}/g, '"$&"'))
 
 describe('settings mirror (tests/fixtures/settings.yaml)', () => {
-  const { settings, calendar } = loadSummary()
+  const { settings, origins, calendar } = loadSummary()
   const { schedule, runs } = loadTelemetry()
 
-  it('has the home airports, schedule, horizon, search limit, TTL, baseline days and scoring values of the settings', () => {
+  it('has the home airports, hours, schedule, horizon, search limit, TTL, baseline days and scoring values of the settings', () => {
     expect(settings.origins).toEqual(yamlCodes('origins'))
     expect(settings.home_areas).toEqual(yamlCodes('home_areas'))
     expect(yamlText).toMatch(keyLine('cron', settings.cron))
@@ -305,6 +305,8 @@ describe('settings mirror (tests/fixtures/settings.yaml)', () => {
     expect(yamlText).toMatch(keyLine('tolerance_minutes', schedule.tolerance_minutes))
     expect(yamlText).toMatch(keyLine('horizon_days', settings.horizon_days))
     expect(yamlText).toMatch(keyLine('first_day_from_hour', settings.first_day_from_hour))
+    const ownHours = origins.filter((o) => o.class_day_from_hour !== null).map((o) => [o.iata, o.class_day_from_hour])
+    expect(Object.fromEntries(ownHours)).toEqual(yamlCodes('class_day_from_hour'))
     expect(yamlText).toMatch(keyLine('max_requests_per_run', settings.searches_per_scrape))
     expect(yamlText).toMatch(keyLine('fare_ttl_hours', settings.fare_ttl_hours))
     expect(yamlText).toMatch(keyLine('min_baseline_days', settings.min_baseline_days))
@@ -331,10 +333,10 @@ describe('settings mirror (tests/fixtures/settings.yaml)', () => {
     expect(wrong.map((run) => run.run_id)).toEqual([])
   })
 
-  it('has the calendar name, note, breaks and blackouts of the settings', () => {
+  it('has the calendar name, note, terms, breaks and blackouts of the settings', () => {
     expect(yamlText).toMatch(keyLine('name', calendar.name))
     expect(yamlText).toMatch(keyLine('note', calendar.note))
-    const windows = [...calendar.breaks, ...calendar.blackouts]
+    const windows = [...calendar.terms, ...calendar.breaks, ...calendar.blackouts]
     const yamlIds = [...yamlText.matchAll(/^\s*-\s*\{?\s*id:\s*([a-z0-9-]+)/gm)].map((match) => match[1])
     expect(windows.map((window) => window.id).sort()).toEqual(yamlIds.sort())
     const mismatches = windows.flatMap((window) => {
@@ -369,20 +371,24 @@ describe('settings mirror (tests/fixtures/settings.yaml)', () => {
     expect(mismatches).toEqual([])
   })
 
-  it('adds the return slack of the settings to every travel-time limit', () => {
-    const slack = yamlNumber('return_slack_minutes')
+  it('adds the return slack of the trip type, or else the general one, to every travel-time limit', () => {
+    const general = yamlNumber('return_slack_minutes')
+    const slackOf = (trip: TripType) =>
+      Number(/\breturn_slack_minutes:\s*(\d+)/.exec(yamlEntry(new RegExp(`^\\s*${trip}:`)))?.[1] ?? general)
     expect(calendar.trip_types.map((type) => type.return_max_travel_minutes)).toEqual(
-      calendar.trip_types.map((type) => (type.max_travel_minutes === null ? null : type.max_travel_minutes + slack)),
+      calendar.trip_types.map((type) => (type.max_travel_minutes === null ? null : type.max_travel_minutes + slackOf(type.trip))),
     )
   })
 })
 
 // ---------------------------------------------------------------- the catalog
-/** A city of the catalog has these members of a CityDetail, and its time zone. */
+/** An origin of the catalog has these members of an OriginInfo, a city these of a CityDetail; both have a time zone. */
+const ORIGIN_FACTS = ['iata', 'name', 'short_name', 'metro', 'lat', 'lon'] as const
+type OriginFacts = Pick<OriginInfo, (typeof ORIGIN_FACTS)[number]>
 const CITY_FACTS = ['code', 'name', 'lat', 'lon', 'airports', 'is_gateway', 'gateway_note', 'located_in_iso2'] as const
 type CityFacts = Pick<CityDetail, (typeof CITY_FACTS)[number]>
 interface Catalog {
-  origins: (OriginInfo & { tz: string })[]
+  origins: (OriginFacts & { tz: string })[]
   nations: { iso2: string; name: string; region: string; continent: string; cities: (CityFacts & { tz: string })[] }[]
 }
 const catalog = JSON.parse(readFileSync(join(WEB_ROOT, '..', 'config', 'targets.json'), 'utf8')) as Catalog
@@ -404,7 +410,8 @@ describe('catalog (config/targets.json)', () => {
     const cities = summary.nations.flatMap(({ iso2 }) => loadNation(`${iso2}.json`).cities)
     const facts = (city: CityFacts) => CITY_FACTS.map((key) => city[key])
     expect(cities.map(facts)).toEqual(catalog.nations.flatMap((nation) => nation.cities).map(facts))
-    expect(catalog.origins).toMatchObject(summary.origins)
+    const originFacts = (origin: OriginFacts) => ORIGIN_FACTS.map((key) => origin[key])
+    expect(summary.origins.map(originFacts)).toEqual(catalog.origins.map(originFacts))
   })
 })
 
@@ -454,7 +461,7 @@ function momentOf(localTime: string, timeZone: string): number {
 }
 
 describe('fares of the sample data', () => {
-  const { settings, calendar } = loadSummary()
+  const { settings, origins, calendar } = loadSummary()
   const priced = [...allTrips()].flatMap(({ city, trip }) => (trip.fare ? [{ city, trip, fare: trip.fare }] : []))
   const cityZone = new Map(catalog.nations.flatMap((nation) => nation.cities).map((city) => [city.code, city.tz]))
   const homeZone = new Map<string, string>(catalog.origins.map((origin) => [origin.iata, origin.tz]))
@@ -478,7 +485,10 @@ describe('fares of the sample data', () => {
       const type = calendar.trip_types.find((t) => t.trip === trip.trip)
       const window = calendar.breaks.find((b) => b.id === trip.break_id)
       if (!slot || !type) return [`${trip.key}: no slot or trip type`]
-      const classDay = !window || depart === window.first_day
+      const inTerm = calendar.terms.some((t) => t.first_day <= depart && depart <= t.last_day)
+      const inBreak = calendar.breaks.some((b) => b.first_day < depart && depart <= b.last_day)
+      const ownHour = origins.find((o) => o.iata === outbound.from)?.class_day_from_hour
+      const firstHour = inTerm && !inBreak ? (ownHour ?? settings.first_day_from_hour) : settings.first_day_from_hour
       const rules = {
         'airports of the city': city.airports.includes(outbound.to) && city.airports.includes(inbound.from),
         'one home area': settings.home_areas.some((area: string[]) => area.includes(outbound.from) && area.includes(inbound.to)),
@@ -487,7 +497,7 @@ describe('fares of the sample data', () => {
         'dates of the slot': slot.first_depart <= depart && back <= slot.last_return,
         'inside the break': !window || (window.first_day <= depart && back <= window.last_day),
         'no blackout': !calendar.blackouts.some((b) => b.first_day <= back && depart <= b.last_day),
-        'first hour of a class day': !classDay || Number(outbound.departs.slice(11, 13)) >= settings.first_day_from_hour,
+        'first hour of the first day': (window && depart !== window.first_day) || Number(outbound.departs.slice(11, 13)) >= firstHour,
         'home on the last day of a long weekend': trip.trip !== 'long_weekend' || dayOf(inbound.departs) === back,
         'limit of the way out': outbound.minutes <= (type.max_travel_minutes ?? Infinity),
         'limit of the way back': inbound.minutes <= (type.return_max_travel_minutes ?? Infinity),
@@ -532,16 +542,16 @@ describe('cases of the sample data', () => {
 
   it('has a trip for every status, tier, reason and kind of history', () => {
     const tiers = ['STEAL', 'GREAT_DEAL', 'GOOD_DEAL', 'TYPICAL', 'ABOVE_AVG', 'OVERPRICED']
+    const onClassDay = (t: TripDetail) => t.fare?.depart_date === '2027-03-04'
     expect(
       missing(trips, {
         ...Object.fromEntries(tiers.map((tier) => [tier, (t: TripDetail) => t.scores.tier === tier])),
-        'nothing that fits within a limit': (t) => t.no_data_reason === 'no_itinerary' && t.max_travel_minutes !== null,
-        'nothing that fits without a limit': (t) => t.no_data_reason === 'no_itinerary' && t.max_travel_minutes === null && !t.self_transfer,
+        'nothing that fits': (t) => t.no_data_reason === 'no_itinerary' && !t.self_transfer,
         'nothing that fits with a self-transfer': (t) => t.no_data_reason === 'no_itinerary' && t.self_transfer,
         'failed check after an answer': (t) => t.no_data_reason === 'lookup_failed' && t.checked_at !== null,
         'failed check without an answer': (t) => t.no_data_reason === 'lookup_failed' && t.checked_at === null,
         'price too old': (t) => t.no_data_reason === 'stale',
-        'not checked yet, without a limit': (t) => t.no_data_reason === 'not_checked' && t.max_travel_minutes === null,
+        'not checked yet': (t) => t.no_data_reason === 'not_checked',
         'no price, but a history': (t) => t.fare === null && t.baseline !== null && t.sparkline !== null,
         'no price and no history': (t) => t.fare === null && t.baseline === null && t.sparkline === null,
         'price without a day before': (t) => t.status === 'WARMING_UP' && t.sample_days === 0,
@@ -551,6 +561,9 @@ describe('cases of the sample data', () => {
         'price and no other dates': (t) => t.fare !== null && t.alternatives.length === 0,
         'price and four other dates': (t) => t.alternatives.length === 4,
         'VERIFIED long weekend with other dates': (t) => t.trip === 'long_weekend' && t.status === 'VERIFIED' && t.alternatives.length > 0,
+        'price that leaves Washington after the last class': (t) => onClassDay(t) && ['IAD', 'BWI', 'DCA'].includes(t.fare?.outbound.from ?? ''),
+        'price that leaves New York or Philadelphia during class': (t) =>
+          onClassDay(t) && ['EWR', 'JFK', 'PHL'].includes(t.fare?.outbound.from ?? '') && Number(t.fare?.outbound.departs.slice(11, 13)) < 14,
       }),
     ).toEqual([])
   })
@@ -587,6 +600,12 @@ describe('cases of the sample data', () => {
         'same day': (flight) => dayOffset(flight) === 0,
       }),
     ).toEqual([])
+  })
+
+  it('has a stop on every flight beyond 12,000 km', () => {
+    const far = [...allTrips()].flatMap(({ city, trip }) => (city.distance_km > 12_000 && trip.fare ? [{ key: trip.key, ...trip.fare }] : []))
+    expect(far.length).toBeGreaterThan(0)
+    expect(far.filter((fare) => [fare.outbound, fare.inbound].some((flight) => flight.stops.length === 0)).map((fare) => fare.key)).toEqual([])
   })
 
   it('has nations with and without a price, and Reykjavik with a price for every trip', () => {

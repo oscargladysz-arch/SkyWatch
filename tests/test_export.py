@@ -247,7 +247,8 @@ def test_summary_json(scenario: Exported) -> None:
     }
     assert [origin["iata"] for origin in origins] == ["EWR", "JFK", "PHL", "IAD", "BWI", "DCA"]
     assert origins[1] == {"iata": "JFK", "name": "John F. Kennedy International Airport", "short_name": "New York JFK",
-                          "metro": "NYC", "lat": 40.6413, "lon": -73.7781}
+                          "metro": "NYC", "lat": 40.6413, "lon": -73.7781, "class_day_from_hour": None}
+    assert [origin["class_day_from_hour"] for origin in origins] == [None, None, None, 17, 17, 16]
     days = (calendar["today"], calendar["first_depart"], calendar["last_return"])
     assert days == ("2027-01-20", "2027-01-21", "2028-01-20")
     # Every arc starts at `home`, so an arc is a TripRef and a flag; here every fare is the only one of its city.
@@ -316,14 +317,14 @@ def test_the_file_of_a_nation_with_a_deal(scenario: Exported) -> None:
     }
     assert trips[1:] == [
         _unpriced("REK:break_8@spring-2027", "Spring break, 8+ days", "not_checked", 600),
-        _unpriced("REK:break_11@spring-2027", "Spring break, 11+ days", "no_itinerary", None,
+        _unpriced("REK:break_11@spring-2027", "Spring break, 11+ days", "no_itinerary", 1440,
                   checked_at="2027-01-17T23:17:02Z"),
         # A trip whose price is too old keeps its history.
         _unpriced("REK:break_8@postgrad-2027", "After graduation, 8+ days", "stale", 600,
                   checked_at="2027-01-06T07:17:30Z", sample_days=1,
                   baseline={"median": 640.0, "p25": 640.0, "min": 640, "max": 640, "sample_days": 1},
                   sparkline={"start": "2027-01-06", "values": [640, *[None] * 14]}),
-        _unpriced("REK:break_11@postgrad-2027", "After graduation, 11+ days", "not_checked", None),
+        _unpriced("REK:break_11@postgrad-2027", "After graduation, 11+ days", "not_checked", 1440),
     ]
 
 
@@ -334,8 +335,8 @@ def test_the_file_of_a_nation_without_a_price(scenario: Exported) -> None:
     assert (city["status"], city["best"]) == ("NO_DATA", None)
     # The searches for Funafuti also allow a self-transfer.
     assert city["trips"] == [
-        _unpriced("FUN:break_11@spring-2027", "Spring break, 11+ days", "lookup_failed", None, self_transfer=True),
-        _unpriced(FUN, "After graduation, 11+ days", "lookup_failed", None, self_transfer=True,
+        _unpriced("FUN:break_11@spring-2027", "Spring break, 11+ days", "lookup_failed", 1440, self_transfer=True),
+        _unpriced(FUN, "After graduation, 11+ days", "lookup_failed", 1440, self_transfer=True,
                   checked_at="2027-01-06T07:17:30Z", sample_days=1,
                   baseline={"median": 2443.0, "p25": 2443.0, "min": 2443, "max": 2443, "sample_days": 1},
                   sparkline={"start": "2027-01-06", "values": [2443, *[None] * 14]}),
@@ -554,8 +555,9 @@ def test_the_calendar_block_on_the_reference_day() -> None:
             "trip label enabled depart_weekday days_min days_max max_travel_minutes return_max_travel_minutes",
             ("long_weekend", "Long weekend", True, "THU", 4, 4, 360, 405),
             ("break_8", "Break, 8+ days", True, None, 8, 10, 600, 645),
-            ("break_11", "Break, 11+ days", True, None, 11, 21, None, None),
+            ("break_11", "Break, 11+ days", True, None, 11, 21, 1440, 1440),
         ),
+        "terms": _rows(window, ("spring-classes-2027", "Spring classes", "2027-01-11", "2027-04-28", 108)),
         "breaks": _rows(
             window, ("spring-2027", "Spring break", *spring, 11), ("postgrad-2027", "After graduation", *graduation, 61)
         ),
@@ -580,7 +582,7 @@ def test_trip_types_follow_the_trip_rules() -> None:
     trips = {
         "return_slack_minutes": 30, "long_weekend": {"depart_weekday": "WED", "nights": 4},
         "break_8": {"days_max": 8, "max_travel_minutes": None},
-        "break_11": {"enabled": False, "days_max": 14, "max_travel_minutes": 900},
+        "break_11": {"enabled": False, "days_max": 14, "max_travel_minutes": 900, "return_slack_minutes": 60},
     }
     settings = make_settings({"calendar": {"note": None}, "trips": trips})
     calendar = calendar_block(settings, make_ctx(TODAY, settings))
@@ -588,7 +590,7 @@ def test_trip_types_follow_the_trip_rules() -> None:
     assert [tuple(info.values()) for info in calendar["trip_types"]] == [
         ("long_weekend", "Long weekend", True, "WED", 5, 5, 360, 390),
         ("break_8", "Break, 8 days", True, None, 8, 8, None, None),
-        ("break_11", "Break, 11+ days", False, None, 11, 14, 900, 930),
+        ("break_11", "Break, 11+ days", False, None, 11, 14, 900, 960),
     ]
     # A disabled type stays in the list and has no slot.
     assert [(slot["id"], slot["label"]) for slot in calendar["slots"]] == [
@@ -598,16 +600,31 @@ def test_trip_types_follow_the_trip_rules() -> None:
     ]
 
 
-def test_breaks_and_blackouts_are_listed_by_first_day_then_id() -> None:
+def test_an_airport_has_an_hour_for_class_days_only_when_the_settings_name_it() -> None:
+    settings = make_settings({"trips": {"first_day_from_hour": 6, "class_day_from_hour": {"JFK": 0, "DCA": 6}}})
+    origins = BundleBuilder(settings, CATALOG, _result(), mode="live").origins()
+    found = {origin["iata"]: origin["class_day_from_hour"] for origin in origins}
+    assert found == {"EWR": None, "JFK": 0, "PHL": None, "IAD": 17, "BWI": 17, "DCA": 6}
+
+
+def test_terms_breaks_and_blackouts_are_listed_by_first_day_then_id() -> None:
     def window(window_id: str, first_day: str, last_day: str = "2027-08-30") -> dict[str, str]:
         return {"id": window_id, "name": window_id, "first_day": first_day, "last_day": last_day}
 
     breaks = [window("b", "2027-08-02"), window("c", "2027-06-01", "2027-06-20")]
     blackouts = [window("c", "2027-08-02"), window("b", "2027-08-01"), window("a", "2027-08-02")]
-    settings = make_settings({"calendar": {"breaks": breaks, "blackouts": blackouts}})
+    terms = [window("b", "2027-08-23"), window("a", "2027-01-11", "2027-04-28")]
+    settings = make_settings({"calendar": {"terms": terms, "breaks": breaks, "blackouts": blackouts}})
     calendar = calendar_block(settings, make_ctx(TODAY, settings))
+    assert [entry["id"] for entry in calendar["terms"]] == ["a", "b"]
     assert [entry["id"] for entry in calendar["breaks"]] == ["c", "b"]
     assert [entry["id"] for entry in calendar["blackouts"]] == ["b", "a", "c"]
+
+
+def test_terms_breaks_and_blackouts_stay_in_the_list_when_they_are_over() -> None:
+    now, later = (calendar_block(SETTINGS, make_ctx(day)) for day in (TODAY, TODAY + timedelta(days=200)))
+    for kind in ("terms", "breaks", "blackouts"):
+        assert later[kind] == now[kind] != []
 
 
 # ---- counts and picks ------------------------------------------------------------------------------------

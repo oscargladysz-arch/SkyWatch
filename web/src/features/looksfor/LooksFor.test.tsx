@@ -6,7 +6,7 @@ import { loadSummary } from '../../test/fixtures'
 import { LooksFor } from './LooksFor'
 
 const summary = loadSummary()
-const { calendar, settings } = summary
+const { calendar, origins, settings } = summary
 const points = summary.globe.points
 const reach = (trip: TripType) => points.filter((p) => p.eligible.includes(trip)).length
 
@@ -36,7 +36,7 @@ describe('What SkyWatch looks for', () => {
       ),
     ).toBeInTheDocument()
     const airports = section('Home airports').getAllByRole('listitem').map((li) => li.textContent)
-    expect(airports).toEqual(summary.origins.map((o) => `${o.short_name} (${o.iata})`))
+    expect(airports).toEqual(origins.map((o) => `${o.short_name} (${o.iata})`))
     expect(airports).toHaveLength(settings.origins.length)
   })
 
@@ -67,7 +67,7 @@ describe('What SkyWatch looks for', () => {
       ].join(''),
       [
         'Break, 11+ days: 11 to 21 days inside a break.',
-        'No travel-time limit.',
+        'At most 24 h of travel each way, layovers included.',
         `${reach('break_11')} of ${total} cities can be close enough, judged by distance.`,
       ].join(''),
     ])
@@ -80,23 +80,67 @@ describe('What SkyWatch looks for', () => {
     for (let el = list.nextElementSibling; el !== null; el = el.nextElementSibling) below.push(el.textContent)
     expect(below).toEqual([
       'The days count from home to home: the first is the day you leave home, the last the day you are back home.',
-      'The first day of a long weekend and of a break counts as a class day. On it SkyWatch looks for flights that leave at 5:00 AM or later. To set the hour from which you can fly, change first_day_from_hour in config/settings.yaml.',
+      'On the first day of a long weekend or a break SkyWatch looks for flights that leave at 5:00 AM or later. When you have class on that day, flights from these airports count only after your last class: from 5:00 PM at IAD, 5:00 PM at BWI and 4:00 PM at DCA. For the other airports nothing changes. To change these hours, edit first_day_from_hour and class_day_from_hour in config/settings.yaml.',
       'Every connection is on one ticket, except where a trip says "Self-transfer possible". The flight out and the flight home can be two tickets of different airlines. Tickets on which you would have to skip the last flight are left out.',
     ])
   })
 
-  it('follows the hour of the settings, and with 0 looks for flights at any hour of the first day', () => {
-    const { unmount } = renderWith({ first_day_from_hour: 17 })
-    expect(section('Trip types').getByText(/looks for flights that leave at 5:00 PM or later\./)).toBeInTheDocument()
-    unmount()
+  const firstDay = () => section('Trip types').getByText(/^On the first day/).textContent
 
-    renderWith({ first_day_from_hour: 0 })
-    const types = section('Trip types')
-    expect(types.getByText('On the first day of a long weekend and of a break SkyWatch looks for flights at any hour.')).toBeInTheDocument()
-    expect(types.queryByText(/class day|first_day_from_hour/)).toBeNull()
+  it('follows the hours of the settings, and with 0 looks for flights at any hour of the first day', () => {
+    const later = renderPage((s) => ({
+      ...s,
+      settings: { ...s.settings, first_day_from_hour: 7 },
+      origins: s.origins.filter((o) => o.metro === 'NYC').map((o) => ({ ...o, class_day_from_hour: 18 })),
+    }))
+    expect(firstDay()).toContain('that leave at 7:00 AM or later. When')
+    expect(firstDay()).toContain('after your last class: from 6:00 PM at EWR and 6:00 PM at JFK. To change these hours') // no other airport
+    later.unmount()
+
+    const anyHour = renderWith({ first_day_from_hour: 0 })
+    expect(firstDay()).toContain('SkyWatch looks for flights at any hour. When')
+    anyHour.unmount()
+
+    renderPage((s) => ({
+      ...s,
+      settings: { ...s.settings, first_day_from_hour: 0 },
+      calendar: { ...s.calendar, terms: [] },
+    }))
+    expect(firstDay()).toContain('SkyWatch looks for flights at any hour. To change this, edit first_day_from_hour in')
   })
 
-  it('lists the breaks and the blackouts with their years, and the calendar note under the breaks', () => {
+  it('names the hours after class only as long as a term is not over and an airport has one', () => {
+    const usual =
+      'On the first day of a long weekend or a break SkyWatch looks for flights that leave at 5:00 AM or later. To change this, edit first_day_from_hour in config/settings.yaml.'
+    const on = (today: string) => renderPage((s) => ({ ...s, calendar: { ...s.calendar, today } }))
+    const lastDay = on('2027-04-28')
+    expect(firstDay()).toContain('When you have class on that day')
+    lastDay.unmount()
+
+    const { unmount } = on('2027-04-29')
+    expect(firstDay()).toBe(usual)
+    unmount()
+
+    const noTerm = renderPage((s) => ({ ...s, calendar: { ...s.calendar, terms: [] } }))
+    expect(firstDay()).toBe(usual)
+    noTerm.unmount()
+
+    renderPage((s) => ({ ...s, origins: s.origins.map((o) => ({ ...o, class_day_from_hour: null })) }))
+    expect(firstDay()).toBe(usual)
+  })
+
+  it('shows the data of the version before, which knows neither terms nor hours after class', () => {
+    renderPage((s) => {
+      const { terms: _terms, ...older } = s.calendar
+      const airports = s.origins.map(({ class_day_from_hour: _hour, ...origin }) => origin)
+      return { ...s, calendar: older, origins: airports } as unknown as SummaryBundle
+    })
+    expect(firstDay()).toContain('looks for flights that leave at 5:00 AM or later. To change this, edit')
+    expect(screen.queryByText(/^You have class/)).toBeNull()
+    expect(screen.getByText('No trip may touch these days:')).toBeInTheDocument()
+  })
+
+  it('lists the breaks, the terms and the blackouts with their years, and the calendar note under the breaks', () => {
     renderPage()
     const page = section(`Your calendar: ${calendar.name}`)
     const breaks = page.getByText(`${windowLine(calendar.breaks[0])} (${plural(calendar.breaks[0].days, 'day')})`).closest('ul')
@@ -108,6 +152,10 @@ describe('What SkyWatch looks for', () => {
     const note = page.getByText(calendar.note)
     expect(note.previousElementSibling).toBe(breaks)
 
+    const classes = page.getByText('You have class in these weeks, except after the first day of a break:')
+    expect(classes.previousElementSibling).toBe(note)
+    expect(items(classes.nextElementSibling as HTMLElement)).toEqual(['Spring classes: Mon Jan 11, 2027 to Wed Apr 28, 2027'])
+
     const intro = page.getByText('No trip may touch these days:')
     const blackouts = intro.nextElementSibling as HTMLElement
     expect(items(blackouts)).toEqual(calendar.blackouts.map(windowLine))
@@ -118,10 +166,15 @@ describe('What SkyWatch looks for', () => {
     renderPage((s) => ({ ...s, calendar: { ...s.calendar, note: null } }))
     const page = section(`Your calendar: ${calendar.name}`)
     expect(page.queryByText(/Winter break/)).toBeNull()
-    expect(page.getByText('No trip may touch these days:').previousElementSibling?.tagName).toBe('UL')
+    expect(page.getByText(/^You have class in these weeks/).previousElementSibling?.tagName).toBe('UL') // the breaks
   })
 
-  it('marks breaks and blackouts that are over, and says when no break is configured', () => {
+  it('leaves the terms out when there are none', () => {
+    renderPage((s) => ({ ...s, calendar: { ...s.calendar, terms: [] } }))
+    expect(screen.queryByText(/^You have class/)).toBeNull()
+  })
+
+  it('marks terms, breaks and blackouts that are over, and says when no break is configured', () => {
     const lastDay = renderPage((s) => ({ ...s, calendar: { ...s.calendar, today: '2027-03-14' } }))
     expect(screen.getByText('Spring break: Thu Mar 4, 2027 to Sun Mar 14, 2027 (11 days)')).toBeInTheDocument()
     expect(screen.getByText('Fall finals: Fri Dec 11, 2026 to Thu Dec 17, 2026 (over)')).toBeInTheDocument()
@@ -131,7 +184,12 @@ describe('What SkyWatch looks for', () => {
     const { unmount } = renderPage((s) => ({ ...s, calendar: { ...s.calendar, today: '2027-03-15' } }))
     expect(screen.getByText('Spring break: Thu Mar 4, 2027 to Sun Mar 14, 2027 (11 days) (over)')).toBeInTheDocument()
     expect(screen.queryAllByText(/\(over\)$/)).toHaveLength(2)
+    expect(screen.getByText('Spring classes: Mon Jan 11, 2027 to Wed Apr 28, 2027')).toBeInTheDocument()
     unmount()
+
+    const afterClasses = renderPage((s) => ({ ...s, calendar: { ...s.calendar, today: '2027-04-29' } }))
+    expect(screen.getByText('Spring classes: Mon Jan 11, 2027 to Wed Apr 28, 2027 (over)')).toBeInTheDocument()
+    afterClasses.unmount()
 
     renderPage((s) => ({ ...s, calendar: { ...s.calendar, breaks: [], today: '2026-12-17' } }))
     expect(screen.getByText('Fall finals: Fri Dec 11, 2026 to Thu Dec 17, 2026')).toBeInTheDocument()
@@ -186,7 +244,7 @@ describe('What SkyWatch looks for', () => {
     }))
     const types = section('Trip types')
     expect(types.getByText('Break, 11+ days: switched off.')).toBeInTheDocument()
-    expect(types.queryByText('No travel-time limit.')).toBeNull()
+    expect(types.queryByText(/^At most 24 h/)).toBeNull()
     expect(types.getAllByText(/ can be close enough, judged by distance\.$/)).toHaveLength(2)
   })
 

@@ -29,12 +29,13 @@ const typeInfo = (trip: TripType): TripTypeInfo => {
 const longWeekend = typeInfo('long_weekend')
 const break8 = typeInfo('break_8')
 const break11 = typeInfo('break_11')
+const noLimit: TripTypeInfo = { ...break11, max_travel_minutes: null, return_max_travel_minutes: null }
 
 describe('the test data mirrors tests/fixtures/settings.yaml', () => {
-  it('limits the long weekend and the 8-day break, and not the 11-day break', () => {
+  it('allows more time on the way back for a long weekend and the 8-day break, and not for the 11-day break', () => {
     expect([longWeekend.max_travel_minutes, longWeekend.return_max_travel_minutes]).toEqual([360, 405])
     expect([break8.max_travel_minutes, break8.return_max_travel_minutes]).toEqual([600, 645])
-    expect([break11.max_travel_minutes, break11.return_max_travel_minutes]).toEqual([null, null])
+    expect([break11.max_travel_minutes, break11.return_max_travel_minutes]).toEqual([1440, 1440])
     expect(settings.fare_ttl_hours).toBe(168)
   })
 })
@@ -88,20 +89,25 @@ describe('reasons without a price', () => {
 
   it('names the rules that nothing in the last answer fits', () => {
     expect(reason('no_itinerary', longWeekend)).toBe(
-      'The last answer from Kiwi.com had no trip that fits the dates, the home area and the limit of 6 h out and 6 h 45 min back.',
+      'The last answer from Kiwi.com had no trip that fits the dates, your departure hours, the home area and the limits of 6 h out and 6 h 45 min back.',
     )
     expect(reason('no_itinerary', break8)).toBe(
-      'The last answer from Kiwi.com had no trip that fits the dates, the home area and the limit of 10 h out and 10 h 45 min back.',
+      'The last answer from Kiwi.com had no trip that fits the dates, your departure hours, the home area and the limits of 10 h out and 10 h 45 min back.',
     )
-    expect(reason('no_itinerary', break11)).toBe('The last answer from Kiwi.com had no trip that fits the dates and the home area.')
+    expect(reason('no_itinerary', break11)).toBe(
+      'The last answer from Kiwi.com had no trip that fits the dates, your departure hours, the home area and the limit of 24 h each way.',
+    )
+    expect(reason('no_itinerary', noLimit)).toBe(
+      'The last answer from Kiwi.com had no trip that fits the dates, your departure hours and the home area.',
+    )
   })
 
   it('adds that a self-transfer did not help either, when the search allowed one', () => {
     expect(reason('no_itinerary', longWeekend, { selfTransfer: true })).toBe(
-      'The last answer from Kiwi.com had no trip that fits the dates, the home area and the limit of 6 h out and 6 h 45 min back, even with a self-transfer.',
+      'The last answer from Kiwi.com had no trip that fits the dates, your departure hours, the home area and the limits of 6 h out and 6 h 45 min back, even with a self-transfer.',
     )
-    expect(reason('no_itinerary', break11, { selfTransfer: true })).toBe(
-      'The last answer from Kiwi.com had no trip that fits the dates and the home area, even with a self-transfer.',
+    expect(reason('no_itinerary', noLimit, { selfTransfer: true })).toBe(
+      'The last answer from Kiwi.com had no trip that fits the dates, your departure hours and the home area, even with a self-transfer.',
     )
     expect(reason('lookup_failed', break11, { selfTransfer: true })).toBe(reason('lookup_failed'))
   })
@@ -125,13 +131,16 @@ describe('trip type rules', () => {
   it('states the travel-time limit', () => {
     expect(limitText(longWeekend)).toBe('At most 6 h of travel each way (6 h 45 min on the way back), layovers included.')
     expect(limitText(break8)).toBe('At most 10 h of travel each way (10 h 45 min on the way back), layovers included.')
-    expect(limitText(break11)).toBe('No travel-time limit.')
+    expect(limitText(break11)).toBe('At most 24 h of travel each way, layovers included.')
+    expect(limitText(noLimit)).toBe('No travel-time limit.')
   })
 
-  it('says what the Google Flights link is for, and that it knows no limit', () => {
-    expect(compareTitle(longWeekend)).toBe('Compare these dates at Google Flights. It may list trips above the limits of 6 h out and 6 h 45 min back.')
-    expect(compareTitle(break8)).toBe('Compare these dates at Google Flights. It may list trips above the limits of 10 h out and 10 h 45 min back.')
-    expect(compareTitle(break11)).toBe('Compare these dates at Google Flights.')
+  it('says what the Google Flights link is for, and that it knows only the dates', () => {
+    const others = 'Compare these dates at Google Flights. It may list flights that SkyWatch leaves out'
+    expect(compareTitle(longWeekend)).toBe(`${others}, for example above the limits of 6 h out and 6 h 45 min back.`)
+    expect(compareTitle(break8)).toBe(`${others}, for example above the limits of 10 h out and 10 h 45 min back.`)
+    expect(compareTitle(break11)).toBe(`${others}, for example above the limit of 24 h each way.`)
+    expect(compareTitle(noLimit)).toBe(`${others}.`)
   })
 
   it('describes each trip type', () => {

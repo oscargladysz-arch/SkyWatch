@@ -186,9 +186,30 @@ Another home airport is a code change, because the registry of cities and its te
 You can change `home_areas`: a trip comes back to the area it left, and one list with all six airports allows
 every combination.
 
-**The hour you can leave.** The first day of a long weekend and of a break counts as a class day. With
-`trips.first_day_from_hour: 5` no flight leaves home before 5:00 AM on it. Set the hour (0 to 23, local time)
-from which you can fly, for example 17 when your last class ends in the afternoon.
+**The hour you can leave.** Two settings hold the earliest take-off on the first day of a long weekend and of
+a break, in whole hours from 0 to 23, local time:
+
+```yaml
+trips:
+  first_day_from_hour: 5
+  class_day_from_hour: {IAD: 17, BWI: 17, DCA: 16}
+```
+
+The first one counts at every home airport. When you have class on that day, the second one replaces it at the
+airports it names: your last class ends at 2 PM in Washington, and the rest is an estimate of the way to the
+airport and the check-in. Change the hours when your last class ends at another time or when you need longer.
+An airport that is not in the list keeps `first_day_from_hour`; with `class_day_from_hour: {}` all of them do.
+
+You have class on the `class_weekdays` of every term in `calendar.terms`, but in a break only on its first day.
+Each semester needs a term of its own, or none of its days is a class day. The file holds the one for spring
+2027:
+
+```yaml
+calendar:
+  class_weekdays: [MON, TUE, WED, THU]
+  terms:
+    - {id: spring-classes-2027, name: Spring classes, first_day: 2027-01-11, last_day: 2027-04-28}
+```
 
 **A new break or blackout.** Add an entry to its list in `config/settings.yaml`. The dates here are examples:
 
@@ -196,6 +217,7 @@ from which you can fly, for example 17 when your last class ends in the afternoo
 calendar:
   name: GW spring 2027
   note: null
+  # class_weekdays and terms stay as they are
   breaks:
     - id: winter-2026
       name: Winter break
@@ -207,10 +229,11 @@ calendar:
     # the blackouts that are already there
 ```
 
-`first_day` is the first day you can leave home, `last_day` the last day you can be back. Both count. An `id`
-has lower-case letters, digits and hyphens; do not change the one of a break that has prices. Breaks may not
-overlap, and one of fewer than 8 days holds no trip. The dashboard shows the `note`, which says that winter
-break is missing, so change it too, or set it to `null`.
+`first_day` is the first day you can leave home, `last_day` the last day you can be back. Both count. If you
+still have class on the first day, it must lie in a term; otherwise flights from every airport count from
+`first_day_from_hour` on. An `id` has lower-case letters, digits and hyphens; do not change the one of a break
+that has prices. Breaks may not overlap, and one of fewer than 8 days holds no trip. The dashboard shows the
+`note`, which says that winter break is missing, so change it too, or set it to `null`.
 
 **Self-transfers.** `kiwi.self_transfer` holds the 15 cities by their codes in `config/targets.json`. Take a
 city out if you do not want a self-transfer there. It then costs far more or has no price.
@@ -223,16 +246,20 @@ allows would look like a price drop.
 | Change | Trips that start again |
 |---|---|
 | `home_areas`, `trips.first_day_from_hour`, `search.horizon_days`, `search.min_lead_days` | all |
-| `trips.return_slack_minutes` | all with a travel-time limit |
-| limit, weekday, days or nights of a trip type | those of the type; the number of cities can change |
-| dates of a break | those of the break |
+| `trips.class_day_from_hour` | all long weekends, and those of a break that begins on a class day |
+| `calendar.class_weekdays`, `calendar.terms` | all long weekends if the Thursdays with class change, and those of a break if its first day becomes a class day or stops being one |
+| `trips.return_slack_minutes` | all with a travel-time limit, except those of a type with a value of its own |
+| limit, `return_slack_minutes`, weekday, days or nights of a trip type | those of the type; the number of cities can change |
+| dates of a break | those of the break, and all long weekends if the Thursdays with class change |
+| a new or deleted break | all long weekends if the Thursdays with class change, else none |
 | a new, changed or deleted blackout | all long weekends, and those of the breaks it touches |
 | `kiwi.self_transfer` | those of the cities you add or take out |
 | `id` of a break | those of the break, as new trips |
-| a new break, names, the `note` and all other settings | none |
+| names, the `note` and all other settings | none |
 
 The trips of a break you delete or of a trip type you switch off go, with their prices and history. Old
-values are then only in the git history of `data/`. To see what a change does before you push it, run
+values are then only in the git history of `data/`. Leave terms, breaks and blackouts in the file when they are
+over: deleting one can start all long weekends again. To see what a change does before you push it, run
 `make dry-run`: on your machine it sends and writes nothing, and its log says how many trips start again.
 
 **Mistakes in the settings.** Run `make test` before you push; CI does the same after it. A mistake ends every

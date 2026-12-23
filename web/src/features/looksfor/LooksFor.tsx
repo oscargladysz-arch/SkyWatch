@@ -4,9 +4,9 @@
  * summary.calendar, summary.origins, summary.settings and summary.globe.points.
  */
 import type { ReactNode } from 'react'
-import type { CalendarWindow, SummaryBundle, TripType } from '../../types/bundles'
+import type { CalendarBlock, CalendarWindow, SummaryBundle, TripType } from '../../types/bundles'
 import { formatCalendarDay, formatClock, formatDay, plural } from '../../lib/format'
-import { cheapestOfText, homeAirportsText, limitText, tripTypeText } from '../../lib/tripText'
+import { cheapestOfText, homeAirportsText, limitText, listText, tripTypeText } from '../../lib/tripText'
 
 interface LooksForProps {
   summary: SummaryBundle
@@ -21,17 +21,50 @@ function homeAreasText(areas: readonly (readonly string[])[]): string {
   return `A trip starts and ends in the same home area: ${areas.map((area) => orList.format(area)).join(' · ')}.`
 }
 
-/** The local hour from which a trip takes off on its first day; 0 is any hour. */
-function firstDayText(fromHour: number): string {
-  if (fromHour === 0) return 'On the first day of a long weekend and of a break SkyWatch looks for flights at any hour.'
-  // Any day will do: formatClock shows the time alone.
-  const clock = formatClock(`2027-01-01T${String(fromHour).padStart(2, '0')}:00`)
-  return `The first day of a long weekend and of a break counts as a class day. On it SkyWatch looks for flights that leave at ${clock} or later. To set the hour from which you can fly, change first_day_from_hour in config/settings.yaml.`
+/** The weeks with classes. A page can meet data of the version before, which has no terms and no class_day_from_hour. */
+const termsOf = (calendar: Partial<Pick<CalendarBlock, 'terms'>>) => calendar.terms ?? []
+
+/** 17 gives '5:00 PM'. Any day will do: formatClock shows the time alone. */
+const hourText = (hour: number) => formatClock(`2027-01-01T${String(hour).padStart(2, '0')}:00`)
+
+/** The local hours from which a trip takes off on its first day. 0 is any hour; an airport can have its own for class days. */
+function firstDayText({ settings, origins, calendar }: SummaryBundle): string {
+  const fromHour = settings.first_day_from_hour
+  const usual = fromHour === 0 ? 'at any hour' : `that leave at ${hourText(fromHour)} or later`
+  const text = `On the first day of a long weekend or a break SkyWatch looks for flights ${usual}.`
+  const own = origins.flatMap((o) => (typeof o.class_day_from_hour === 'number' ? [`${hourText(o.class_day_from_hour)} at ${o.iata}`] : []))
+  if (own.length === 0 || !termsOf(calendar).some((term) => term.last_day >= calendar.today)) {
+    return `${text} To change this, edit first_day_from_hour in config/settings.yaml.`
+  }
+  return [
+    text,
+    `When you have class on that day, flights from these airports count only after your last class: from ${listText(own)}.`,
+    ...(own.length < origins.length ? ['For the other airports nothing changes.'] : []),
+    'To change these hours, edit first_day_from_hour and class_day_from_hour in config/settings.yaml.',
+  ].join(' ')
 }
 
 /** "Fall finals: Fri Dec 11, 2026 to Thu Dec 17, 2026" */
 function windowText(w: CalendarWindow): string {
   return `${w.name}: ${formatCalendarDay(w.first_day)} to ${formatCalendarDay(w.last_day)}`
+}
+
+/** Terms or blackouts under a line that says what they mean; nothing when there are none. */
+function Windows({ intro, windows, today }: { intro: string; windows: CalendarWindow[]; today: string }) {
+  if (windows.length === 0) return null
+  return (
+    <>
+      <p>{intro}</p>
+      <ul className="space-y-0.5">
+        {windows.map((w) => (
+          <li key={w.id}>
+            {windowText(w)}
+            {w.last_day < today ? ' (over)' : ''}
+          </li>
+        ))}
+      </ul>
+    </>
+  )
 }
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -97,7 +130,7 @@ export function LooksFor({ summary }: LooksForProps) {
           ))}
         </ul>
         <p>The days count from home to home: the first is the day you leave home, the last the day you are back home.</p>
-        <p>{firstDayText(settings.first_day_from_hour)}</p>
+        <p>{firstDayText(summary)}</p>
         <p>
           Every connection is on one ticket, except where a trip says &quot;Self-transfer possible&quot;. The flight out and the
           flight home can be two tickets of different airlines. Tickets on which you would have to skip the last flight are left
@@ -118,19 +151,12 @@ export function LooksFor({ summary }: LooksForProps) {
           </ul>
         )}
         {calendar.note !== null && <p>{calendar.note}</p>}
-        {calendar.blackouts.length > 0 && (
-          <>
-            <p>No trip may touch these days:</p>
-            <ul className="space-y-0.5">
-              {calendar.blackouts.map((b) => (
-                <li key={b.id}>
-                  {windowText(b)}
-                  {b.last_day < calendar.today ? ' (over)' : ''}
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
+        <Windows
+          intro="You have class in these weeks, except after the first day of a break:"
+          windows={termsOf(calendar)}
+          today={calendar.today}
+        />
+        <Windows intro="No trip may touch these days:" windows={calendar.blackouts} today={calendar.today} />
       </Section>
 
       <Section id="looks-for-now" title="Trips SkyWatch looks for now">

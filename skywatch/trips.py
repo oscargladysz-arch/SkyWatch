@@ -33,10 +33,10 @@ ID_PATTERN: re.Pattern[str] = re.compile(r"^[a-z0-9-]+$")
 _NOTE_MAX_CHARS = 300
 _BREAK_TYPES: tuple[TripType, ...] = ("break_8", "break_11")
 _DATE_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}")
-_CALENDAR_KEYS = ("name", "note", "breaks", "blackouts")
+_CALENDAR_KEYS = ("name", "note", "class_weekdays", "terms", "breaks", "blackouts")
 _WINDOW_KEYS = ("id", "name", "first_day", "last_day")
-_LONG_WEEKEND_KEYS = ("enabled", "depart_weekday", "nights", "max_travel_minutes")
-_BREAK_KEYS = ("enabled", "days_min", "days_max", "max_travel_minutes")
+_LONG_WEEKEND_KEYS = ("enabled", "depart_weekday", "nights", "max_travel_minutes", "return_slack_minutes")
+_BREAK_KEYS = ("enabled", "days_min", "days_max", "max_travel_minutes", "return_slack_minutes")
 
 
 # ---- calendar and trip rules ---------------------------------------------------------------------
@@ -44,7 +44,7 @@ _BREAK_KEYS = ("enabled", "days_min", "days_max", "max_travel_minutes")
 
 @dataclass(frozen=True, slots=True)
 class Window:
-    """A break or a blackout. Both days are inclusive."""
+    """A term, a break or a blackout. Both days are inclusive."""
 
     id: str
     name: str
@@ -62,16 +62,18 @@ def _calendar_order(window: Window) -> tuple[date, str]:
 
 @dataclass(frozen=True, slots=True)
 class Calendar:
-    """The owner's calendar (§3). Breaks and blackouts are kept sorted by (first_day, id)."""
+    """The owner's calendar (§3). Terms, breaks and blackouts are kept sorted by (first_day, id)."""
 
     name: str
     breaks: tuple[Window, ...] = ()
     blackouts: tuple[Window, ...] = ()
     note: str | None = None  # the owner's remark, shown under the breaks (§10.8)
+    terms: tuple[Window, ...] = ()  # the weeks with classes
+    class_weekdays: tuple[int, ...] = tuple(range(7))  # date.weekday() of the days with classes in a term
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "breaks", tuple(sorted(self.breaks, key=_calendar_order)))
-        object.__setattr__(self, "blackouts", tuple(sorted(self.blackouts, key=_calendar_order)))
+        for name in ("breaks", "blackouts", "terms"):
+            object.__setattr__(self, name, tuple(sorted(getattr(self, name), key=_calendar_order)))
 
     def break_window(self, break_id: str) -> Window:
         """The break with this id; KeyError when there is none."""
@@ -79,6 +81,13 @@ class Calendar:
             if window.id == break_id:
                 return window
         raise KeyError(break_id)
+
+    def is_class_day(self, day: date) -> bool:
+        """True on the class weekdays of a term, except in a break after its first day: classes end on the day a break
+        begins."""
+        if day.weekday() not in self.class_weekdays or any(b.first_day < day <= b.last_day for b in self.breaks):
+            return False
+        return any(term.first_day <= day <= term.last_day for term in self.terms)
 
     def touches_blackout(self, first: date, last: date) -> bool:
         """True when any day of [first, last] lies in a blackout."""
@@ -91,6 +100,7 @@ class LongWeekendRule:
     depart_weekday: int = 3  # date.weekday(); "THU" in the YAML
     nights: int = 3
     max_travel_minutes: int | None = 360
+    return_slack_minutes: int | None = None  # None: that of TripRules
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,27 +109,34 @@ class BreakRule:
     days_min: int
     days_max: int
     max_travel_minutes: int | None
+    return_slack_minutes: int | None = None  # None: that of TripRules
 
 
 @dataclass(frozen=True, slots=True)
 class TripRules:
     return_slack_minutes: int = 45
     first_day_from_hour: int = 0  # no take-off before this local hour on the first day of a long weekend or a break
+    class_day_from_hour: tuple[tuple[str, int], ...] = ()  # the home airports with another hour when that is a class day
     long_weekend: LongWeekendRule = field(default_factory=LongWeekendRule)
     break_8: BreakRule = field(default_factory=lambda: BreakRule(True, 8, 10, 600))
-    break_11: BreakRule = field(default_factory=lambda: BreakRule(True, 11, 21, None))
+    break_11: BreakRule = field(default_factory=lambda: BreakRule(True, 11, 21, 1440, return_slack_minutes=0))
 
     def enabled(self, trip_type: TripType) -> bool:
         return _rule(self, trip_type).enabled
+
+    def class_day_hour(self, origin: str) -> int:
+        """The local hour from which a trip may take off at this home airport on a class day."""
+        return dict(self.class_day_from_hour).get(origin, self.first_day_from_hour)
 
     def limit_out(self, trip_type: TripType) -> int | None:
         """The travel-time limit of the outbound direction, in minutes; None means no limit."""
         return _rule(self, trip_type).max_travel_minutes
 
     def limit_back(self, trip_type: TripType) -> int | None:
-        """The outbound limit plus return_slack_minutes, or None."""
-        limit = self.limit_out(trip_type)
-        return None if limit is None else limit + self.return_slack_minutes
+        """The outbound limit plus the slack of the trip type, or else the general one; None means no limit."""
+        rule = _rule(self, trip_type)
+        slack = self.return_slack_minutes if rule.return_slack_minutes is None else rule.return_slack_minutes
+        return None if rule.max_travel_minutes is None else rule.max_travel_minutes + slack
 
 
 def _rule(rules: TripRules, trip_type: TripType) -> LongWeekendRule | BreakRule:
@@ -194,6 +211,39 @@ def _limit(value: Any, key: str) -> int | None:
     return int(value)
 
 
+def _hour(value: Any, key: str) -> int:
+    hour = _int(value, key)
+    if not 0 <= hour <= 23:
+        raise ValueError(f"{key} must be between 0 and 23")
+    return hour
+
+
+def _class_weekdays(value: Any) -> tuple[int, ...]:
+    names = value if isinstance(value, (list, tuple)) else ()
+    if not names or any(name not in WEEKDAY_NAMES for name in names) or len(set(names)) != len(names):
+        raise ValueError(f"calendar.class_weekdays must be a list with some of {', '.join(WEEKDAY_NAMES)}, each once")
+    return tuple(index for index, name in enumerate(WEEKDAY_NAMES) if name in names)
+
+
+def _class_day_hours(value: Any) -> tuple[tuple[str, int], ...]:
+    """The hours by airport code, upper-cased and sorted; skywatch.config checks that they are the home airports."""
+    key = "trips.class_day_from_hour"
+    hours: dict[str, int] = {}
+    for name, hour in _mapping(value, key).items():
+        code = name.upper() if isinstance(name, str) else str(name)
+        if code in hours:
+            raise ValueError(f"{key} names {code} twice")
+        hours[code] = _hour(hour, f"{key}.{code}")
+    return tuple(sorted(hours.items()))
+
+
+def _slack(value: Any, key: str) -> int:
+    slack = _int(value, key)
+    if slack < 0:
+        raise ValueError(f"{key} must be at least 0")
+    return slack
+
+
 def _windows(value: Any, key: str) -> list[Window]:
     if value is None:
         return []
@@ -236,13 +286,17 @@ def parse_calendar(raw: Mapping[str, Any]) -> Calendar:
     note = raw.get("note")
     if note is not None and (not isinstance(note, str) or not note.strip() or len(note) > _NOTE_MAX_CHARS):
         raise ValueError(f"calendar.note must be null or a non-empty string of at most {_NOTE_MAX_CHARS} characters")
+    terms = _windows(raw.get("terms"), "calendar.terms")
     breaks = _windows(raw.get("breaks"), "calendar.breaks")
     blackouts = _windows(raw.get("blackouts"), "calendar.blackouts")
     ordered = sorted(breaks, key=_calendar_order)
     for earlier, later in zip(ordered, ordered[1:]):
         if later.first_day <= earlier.last_day:
             raise ValueError(f"calendar.breaks {earlier.id} and {later.id} overlap")
-    return Calendar(name=name, breaks=tuple(breaks), blackouts=tuple(blackouts), note=note)
+    calendar = Calendar(name=name, breaks=tuple(breaks), blackouts=tuple(blackouts), note=note, terms=tuple(terms))
+    if "class_weekdays" in raw:
+        calendar = replace(calendar, class_weekdays=_class_weekdays(raw["class_weekdays"]))
+    return calendar
 
 
 def _parse_long_weekend(value: Any, default: LongWeekendRule) -> LongWeekendRule:
@@ -261,6 +315,8 @@ def _parse_long_weekend(value: Any, default: LongWeekendRule) -> LongWeekendRule
         values["nights"] = _int(raw["nights"], f"{key}.nights")
     if "max_travel_minutes" in raw:
         values["max_travel_minutes"] = _limit(raw["max_travel_minutes"], f"{key}.max_travel_minutes")
+    if "return_slack_minutes" in raw:
+        values["return_slack_minutes"] = _slack(raw["return_slack_minutes"], f"{key}.return_slack_minutes")
     rule = replace(default, **values)
     if not 1 <= rule.nights <= 6:
         raise ValueError(f"{key}.nights must be between 1 and 6")
@@ -278,6 +334,8 @@ def _parse_break(value: Any, default: BreakRule, key: str) -> BreakRule:
             values[name] = _int(raw[name], f"{key}.{name}")
     if "max_travel_minutes" in raw:
         values["max_travel_minutes"] = _limit(raw["max_travel_minutes"], f"{key}.max_travel_minutes")
+    if "return_slack_minutes" in raw:
+        values["return_slack_minutes"] = _slack(raw["return_slack_minutes"], f"{key}.return_slack_minutes")
     rule = replace(default, **values)
     if not 1 <= rule.days_min <= rule.days_max:
         raise ValueError(f"{key} needs 1 <= days_min <= days_max")
@@ -290,17 +348,13 @@ def parse_trip_rules(raw: Mapping[str, Any]) -> TripRules:
     A trip-type section that gives only some keys takes the others from the default rule of that type.
     """
     raw = _mapping(raw, "trips")
-    _reject_unknown(raw, ("return_slack_minutes", "first_day_from_hour", *TRIP_TYPES), "trips")
+    _reject_unknown(raw, ("return_slack_minutes", "first_day_from_hour", "class_day_from_hour", *TRIP_TYPES), "trips")
     defaults = TripRules()
-    slack = _int(raw.get("return_slack_minutes", defaults.return_slack_minutes), "trips.return_slack_minutes")
-    if slack < 0:
-        raise ValueError("trips.return_slack_minutes must be at least 0")
-    hour = _int(raw.get("first_day_from_hour", defaults.first_day_from_hour), "trips.first_day_from_hour")
-    if not 0 <= hour <= 23:
-        raise ValueError("trips.first_day_from_hour must be between 0 and 23")
+    slack = _slack(raw.get("return_slack_minutes", defaults.return_slack_minutes), "trips.return_slack_minutes")
     return TripRules(
         return_slack_minutes=slack,
-        first_day_from_hour=hour,
+        first_day_from_hour=_hour(raw.get("first_day_from_hour", defaults.first_day_from_hour), "trips.first_day_from_hour"),
+        class_day_from_hour=_class_day_hours(raw.get("class_day_from_hour")),
         long_weekend=_parse_long_weekend(raw.get("long_weekend"), defaults.long_weekend),
         break_8=_parse_break(raw.get("break_8"), defaults.break_8, "trips.break_8"),
         break_11=_parse_break(raw.get("break_11"), defaults.break_11, "trips.break_11"),
@@ -412,12 +466,15 @@ def is_option(slot: Slot, depart: date, ret: date, ctx: TripContext) -> bool:
     return window.first_day <= depart and ret <= window.last_day and rule.days_min <= days <= rule.days_max
 
 
-def first_hour(slot: Slot, depart: date, ctx: TripContext) -> int:
-    """The local hour from which a trip may take off on ``depart``: later than midnight on a class day, which is the
-    first day of a long weekend and of a break."""
-    if slot.trip_type == "long_weekend" or depart == _window(slot, ctx).first_day:
-        return ctx.rules.first_day_from_hour
-    return 0
+def first_hour(slot: Slot, depart: date, origin: str, ctx: TripContext) -> int:
+    """The local hour from which a trip may take off on ``depart`` at this home airport. The first day of a long weekend
+    and of a break begins later than midnight, and on a class day an airport can have a later hour, after the last
+    class."""
+    if slot.trip_type != "long_weekend" and depart != _window(slot, ctx).first_day:
+        return 0
+    if ctx.calendar.is_class_day(depart):
+        return ctx.rules.class_day_hour(origin)
+    return ctx.rules.first_day_from_hour
 
 
 def _first_weekday(start: date, weekday: int) -> date:
@@ -523,6 +580,20 @@ class Trip:
         return (self.city_rank, self.slot.order, self.nation_index)
 
 
+def _class_days(slot: Slot, ctx: TripContext) -> list[str]:
+    """The class days on which a trip of the slot can leave, whatever day it is today."""
+    if slot.trip_type == "long_weekend":
+        days = []
+        for term in ctx.calendar.terms:
+            day = _first_weekday(term.first_day, ctx.rules.long_weekend.depart_weekday)
+            while day <= term.last_day:
+                days.append(day)
+                day += timedelta(days=7)
+    else:
+        days = [_window(slot, ctx).first_day]
+    return sorted({day.isoformat() for day in days if ctx.calendar.is_class_day(day)})
+
+
 def trip_query(origins: Sequence[str], airports: Sequence[str], slot: Slot, self_transfer: bool, ctx: TripContext) -> str:
     """A fingerprint of everything that decides which offers a trip can have, except the day.
 
@@ -538,19 +609,21 @@ def trip_query(origins: Sequence[str], airports: Sequence[str], slot: Slot, self
         window, rule = _window(slot, ctx), _break_rule(rules, slot.trip_type)
         dates = [window.first_day.isoformat(), window.last_day.isoformat(), rule.days_min, rule.days_max]
         blackouts = tuple(b for b in calendar.blackouts if b.first_day <= window.last_day and window.first_day <= b.last_day)
-    text = json.dumps(
-        [
-            sorted(origins),
-            sorted(sorted(area) for area in ctx.home_areas),
-            sorted(airports),
-            [*dates, ctx.horizon_days, ctx.min_lead_days],
-            rules.first_day_from_hour,
-            [rules.limit_out(slot.trip_type), rules.limit_back(slot.trip_type)],
-            sorted([b.first_day.isoformat(), b.last_day.isoformat()] for b in blackouts),
-            self_transfer,
-        ]
-    )
-    return hashlib.sha256(text.encode()).hexdigest()[:12]
+    parts: list[object] = [
+        sorted(origins),
+        sorted(sorted(area) for area in ctx.home_areas),
+        sorted(airports),
+        [*dates, ctx.horizon_days, ctx.min_lead_days],
+        rules.first_day_from_hour,
+        [rules.limit_out(slot.trip_type), rules.limit_back(slot.trip_type)],
+        sorted([b.first_day.isoformat(), b.last_day.isoformat()] for b in blackouts),
+        self_transfer,
+    ]
+    class_days = _class_days(slot, ctx)
+    hours = [[origin, rules.class_day_hour(origin)] for origin in sorted(origins)]
+    if class_days and any(hour != rules.first_day_from_hour for _, hour in hours):
+        parts.append([class_days, hours])  # nothing is added for the other trips, so a term does not start them again
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:12]
 
 
 def trip_universe(catalog: Catalog, ctx: TripContext) -> list[Trip]:
@@ -598,8 +671,8 @@ def misfit(trip: Trip, offer: Offer, ctx: TripContext) -> Misfit | None:
     """Why an offer does not fit the trip, None when it fits. The only place that decides about an offer.
 
     airport: it does not use an airport of the city, or does not come back into the home area it started from.
-    dates: leaving and coming home on these days is no option of the trip, it leaves before the first hour of a
-    class day (first_hour), or the flight home of a long weekend takes off on another day than it lands.
+    dates: leaving and coming home on these days is no option of the trip, it leaves before the first hour of that day
+    at its airport (first_hour), or the flight home of a long weekend takes off on another day than it lands.
     time: a direction takes longer than its limit.
     """
     out, back = offer.outbound, offer.inbound
@@ -608,7 +681,9 @@ def misfit(trip: Trip, offer: Offer, ctx: TripContext) -> Misfit | None:
     if not any(out.origin in area and back.dest in area for area in ctx.home_areas):
         return "airport"
     depart, ret = date.fromisoformat(offer.depart_date), date.fromisoformat(offer.return_date)
-    if not is_option(trip.slot, depart, ret, ctx) or int(out.departs[11:13]) < first_hour(trip.slot, depart, ctx):
+    if not is_option(trip.slot, depart, ret, ctx):
+        return "dates"
+    if int(out.departs[11:13]) < first_hour(trip.slot, depart, out.origin, ctx):
         return "dates"
     if trip.trip_type == "long_weekend" and back.departs[:10] != offer.return_date:
         return "dates"

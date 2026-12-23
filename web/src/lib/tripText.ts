@@ -29,11 +29,11 @@ const WEEKDAY_WORDS: Readonly<Record<Weekday, string>> = {
   SUN: 'Sunday',
 }
 
-/** The travel-time limits of a trip type; both are null when it has none. */
+/** The travel-time limits of the two directions of a trip type; both are null when it has none. */
 type Limits = Pick<TripTypeInfo, 'max_travel_minutes' | 'return_max_travel_minutes'>
 
 /** 'a', 'a and b', 'a, b and c' */
-function listText(items: readonly string[]): string {
+export function listText(items: readonly string[]): string {
   return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
 }
 
@@ -74,17 +74,18 @@ export function bagsText({ personal_item: personal, cabin_bag: cabin, checked_ba
   return `${included ? included.charAt(0).toUpperCase() + included.slice(1) : 'No bags'} included`
 }
 
-/** '6 h out and 6 h 45 min back'; null for a trip type without a limit. */
-function outAndBackText(limits: Limits): string | null {
-  const out = limits.max_travel_minutes
-  if (out === null) return null
-  return `${formatMinutes(out)} out and ${formatMinutes(limits.return_max_travel_minutes ?? out)} back`
+/** 'the limits of 6 h out and 6 h 45 min back', 'the limit of 24 h each way', or null for a trip type without a limit. */
+function limitsText({ max_travel_minutes: out, return_max_travel_minutes: back }: Limits): string | null {
+  if (out === null || back === null) return null
+  if (out === back) return `the limit of ${formatMinutes(out)} each way`
+  return `the limits of ${formatMinutes(out)} out and ${formatMinutes(back)} back`
 }
 
-/** The title of the Google Flights link: it holds dates and airports only, so the page can list trips above the limits. */
+/** The title of the Google Flights link: it holds dates and airports only, so the page can list flights that do not fit. */
 export function compareTitle(limits: Limits): string {
-  const text = outAndBackText(limits)
-  return `Compare these dates at Google Flights.${text === null ? '' : ` It may list trips above the limits of ${text}.`}`
+  const text = limitsText(limits)
+  const example = text === null ? '' : `, for example above ${text}`
+  return `Compare these dates at Google Flights. It may list flights that SkyWatch leaves out${example}.`
 }
 
 /** The reason a trip has no price (§10.7); null for a trip with a price. `scrapes` is scrapesPerRound. */
@@ -98,9 +99,10 @@ export function noDataText(
     case null:
       return null
     case 'no_itinerary': {
-      const limit = outAndBackText(limits)
-      const rules = limit === null ? 'the dates and the home area' : `the dates, the home area and the limit of ${limit}`
-      return `The last answer from Kiwi.com had no trip that fits ${rules}${trip.self_transfer ? ', even with a self-transfer' : ''}.`
+      const limit = limitsText(limits)
+      const rules = ['the dates', 'your departure hours', 'the home area', ...(limit === null ? [] : [limit])]
+      const evenWith = trip.self_transfer ? ', even with a self-transfer' : ''
+      return `The last answer from Kiwi.com had no trip that fits ${listText(rules)}${evenWith}.`
     }
     case 'lookup_failed':
       return 'The last check of this trip failed. SkyWatch tries again in one of the next scrapes.'
@@ -112,11 +114,10 @@ export function noDataText(
 }
 
 /** 'At most 6 h of travel each way (6 h 45 min on the way back), layovers included.' or 'No travel-time limit.' */
-export function limitText(typeInfo: Limits): string {
-  const out = typeInfo.max_travel_minutes
-  if (out === null) return 'No travel-time limit.'
-  const back = typeInfo.return_max_travel_minutes ?? out
-  return `At most ${formatMinutes(out)} of travel each way (${formatMinutes(back)} on the way back), layovers included.`
+export function limitText({ max_travel_minutes: out, return_max_travel_minutes: back }: Limits): string {
+  if (out === null || back === null) return 'No travel-time limit.'
+  const wayBack = out === back ? '' : ` (${formatMinutes(back)} on the way back)`
+  return `At most ${formatMinutes(out)} of travel each way${wayBack}, layovers included.`
 }
 
 /**

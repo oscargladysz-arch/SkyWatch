@@ -55,7 +55,7 @@ export interface SummarySettings {
   origins: OriginCode[];                   // settings.origins
   home_areas: OriginCode[][];              // settings.home_areas: a trip starts and ends in one of them; together they are exactly the origins
   horizon_days: number;                    // search.horizon_days (365): the last return is the run day plus this
-  first_day_from_hour: number;             // trips.first_day_from_hour (5): the local hour from which a trip may take off on the first day of a long weekend and of a break; 0 = any hour
+  first_day_from_hour: number;             // trips.first_day_from_hour (5): the local hour from which a trip may take off on the first day of a long weekend and of a break; 0 = any hour. OriginInfo.class_day_from_hour can replace it on a class day
   searches_per_scrape: number;             // kiwi.max_requests_per_run: the most searches one run sends
   fare_ttl_hours: number;                  // state.fare_ttl_hours (168): a price confirmed longer ago no longer counts
   min_baseline_days: number;               // history.min_baseline_days (7): days of prices before a deal score
@@ -66,7 +66,15 @@ export interface SummarySettings {
   dashboard_url: string | null;            // Settings.dashboard_url
 }
 /** One home airport (catalog Origin). Every price is the cheapest from any of these six; the fare says which one. */
-export interface OriginInfo { iata: OriginCode; name: string; short_name: string; metro: string; lat: number; lon: number }
+export interface OriginInfo {
+  iata: OriginCode;
+  name: string;
+  short_name: string;
+  metro: string;
+  lat: number;
+  lon: number;
+  class_day_from_hour: number | null;      // trips.class_day_from_hour: the local hour that replaces settings.first_day_from_hour at this airport when the first day of a trip is a class day (§5.2); null = not replaced
+}
 
 /**
  * What SkyWatch looks for on the run day: the trip rules and the owner's calendar from the settings,
@@ -78,7 +86,8 @@ export interface CalendarBlock {
   first_depart: string;                    // ctx.first_depart: today + search.min_lead_days
   last_return: string;                     // ctx.last_return: today + search.horizon_days
   trip_types: TripTypeInfo[];              // exactly 3, TRIP_TYPES order, disabled types included
-  breaks: CalendarWindow[];                // calendar.breaks, by first_day then id; past breaks included
+  terms: CalendarWindow[];                 // calendar.terms, by first_day then id, past terms included: the weeks with classes
+  breaks: CalendarWindow[];                // calendar.breaks, same order; past breaks included
   blackouts: CalendarWindow[];             // calendar.blackouts, same order; no day of any trip lies in one
   note: string | null;                     // calendar.note: the owner's remark, shown under the breaks (§10.8); null = none
   slots: SlotInfo[];                       // active_slots(ctx), slot order: 5 today, 3 once the spring slots expire, can be 0
@@ -92,9 +101,9 @@ export interface TripTypeInfo {
   days_min: number;                        // days from home to home, both travel days included; long_weekend: nights + 1
   days_max: number;                        // long_weekend: nights + 1
   max_travel_minutes: number | null;       // TripRules.limit_out: one direction, layovers included; null = no limit
-  return_max_travel_minutes: number | null; // TripRules.limit_back: limit_out + return_slack_minutes; null = no limit
+  return_max_travel_minutes: number | null; // TripRules.limit_back: limit_out + the return_slack_minutes of the type or the general one; null = no limit
 }
-/** A break or a blackout (trips.Window). */
+/** A term, a break or a blackout (trips.Window). */
 export interface CalendarWindow {
   id: string;                              // lowercase id; a break id is part of its slot ids
   name: string;                            // "Spring break", "Fall finals", ...

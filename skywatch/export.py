@@ -269,6 +269,7 @@ def calendar_block(settings: Settings, ctx: TripContext) -> dict[str, Any]:
         "first_depart": ctx.first_depart.isoformat(),
         "last_return": ctx.last_return.isoformat(),
         "trip_types": [_trip_type_info(trip_type, settings.trips) for trip_type in TRIP_TYPES],
+        "terms": [_window_view(window) for window in calendar.terms],
         "breaks": [_window_view(window) for window in calendar.breaks],
         "blackouts": [_window_view(window) for window in calendar.blackouts],
         "note": calendar.note,
@@ -329,6 +330,7 @@ class BundleBuilder:
     def origins(self) -> list[dict[str, Any]]:
         """``OriginInfo`` of the six home airports, in settings.origins order."""
         out = []
+        class_day_hours = dict(self.settings.trips.class_day_from_hour)
         for code in self.settings.origins:
             origin = self.catalog.origin(code)
             out.append(
@@ -339,6 +341,7 @@ class BundleBuilder:
                     "metro": origin.metro,
                     "lat": origin.lat,
                     "lon": origin.lon,
+                    "class_day_from_hour": class_day_hours.get(code),
                 }
             )
         return out

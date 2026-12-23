@@ -61,6 +61,7 @@ const SETTINGS = {
     note:
       'Winter break 2026-27 is not configured, so SkyWatch looks for no break trip in it. ' +
       'One entry under calendar.breaks in config/settings.yaml adds it.',
+    terms: [{ id: 'spring-classes-2027', name: 'Spring classes', first_day: '2027-01-11', last_day: '2027-04-28' }],
     breaks: [
       { id: 'spring-2027', name: 'Spring break', first_day: '2027-03-04', last_day: '2027-03-14' },
       { id: 'postgrad-2027', name: 'After graduation', first_day: '2027-05-17', last_day: '2027-07-16' },
@@ -74,9 +75,10 @@ const SETTINGS = {
   trips: {
     return_slack_minutes: 45,
     first_day_from_hour: 5,
+    class_day_from_hour: { IAD: 17, BWI: 17, DCA: 16 },
     long_weekend: { enabled: true, depart_weekday: 'THU', nights: 3, max_travel_minutes: 360 },
     break_8: { enabled: true, days_min: 8, days_max: 10, max_travel_minutes: 600 },
-    break_11: { enabled: true, days_min: 11, days_max: 21, max_travel_minutes: null },
+    break_11: { enabled: true, days_min: 11, days_max: 21, max_travel_minutes: 1440, return_slack_minutes: 0 },
   },
   kiwi: {
     max_requests_per_run: 250,
@@ -92,7 +94,7 @@ const SETTINGS = {
   schedule: { cron: '17 * * * *', cadence_hours: 6, tolerance_minutes: 30 },
   telemetry: { max_runs: 60 },
 }
-const { breaks: BREAKS, blackouts: BLACKOUTS } = SETTINGS.calendar
+const { terms: TERMS, breaks: BREAKS, blackouts: BLACKOUTS } = SETTINGS.calendar
 const REQUIRED_DAYS = SETTINGS.history.min_baseline_days
 
 const CATALOG = JSON.parse(readFileSync(join(WEB, '..', 'config', 'targets.json'), 'utf8'))
@@ -112,6 +114,7 @@ const WEEKDAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
 const dayMs = (day) => Date.parse(`${day}T00:00:00Z`)
 const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10)
 const addDays = (day, n) => dayOf(dayMs(day) + n * DAY_MS)
+const weekdayOf = (day) => WEEKDAYS[new Date(dayMs(day)).getUTCDay()]
 /** The days from `first` to `last`, both included. */
 const countDays = (first, last) => (dayMs(last) - dayMs(first)) / DAY_MS + 1
 const isoUtc = (ms) => `${new Date(ms).toISOString().slice(0, 19)}Z`
@@ -124,7 +127,7 @@ const FIRST_DEPART = addDays(TODAY, SETTINGS.search.min_lead_days)
 const LAST_RETURN = addDays(TODAY, SETTINGS.search.horizon_days)
 
 const limitOut = (trip) => SETTINGS.trips[trip].max_travel_minutes ?? Infinity
-const limitBack = (trip) => limitOut(trip) + SETTINGS.trips.return_slack_minutes
+const limitBack = (trip) => limitOut(trip) + (SETTINGS.trips[trip].return_slack_minutes ?? SETTINGS.trips.return_slack_minutes)
 function daysRange(trip) {
   const { nights, days_min: low, days_max: high } = SETTINGS.trips[trip]
   return trip === 'long_weekend' ? [nights + 1, nights + 1] : [low, high]
@@ -132,6 +135,15 @@ function daysRange(trip) {
 function daysLabel(trip) {
   const [low, high] = daysRange(trip)
   return low < high ? `${low}+ days` : plural(low, 'day')
+}
+
+/** The local hour from which a trip may take off at a home airport on its first day: some have a later one for class days.
+ *  A first day that lies in a term is a Thursday here, and so a class day unless a break began before it. */
+function firstHour(day, home) {
+  const { first_day_from_hour: usual, class_day_from_hour: ownHours } = SETTINGS.trips
+  const inTerm = TERMS.some((term) => term.first_day <= day && day <= term.last_day)
+  const inBreak = BREAKS.some((b) => b.first_day < day && day <= b.last_day)
+  return inTerm && !inBreak ? (ownHours[home] ?? usual) : usual
 }
 
 /** The date pairs of a slot: the day you leave home and the day you are back. `window` is its break, if it has one. */
@@ -142,7 +154,7 @@ function slotOptions(trip, window) {
   const last = window && window.last_day < LAST_RETURN ? window.last_day : LAST_RETURN
   const options = []
   for (let depart = first; depart <= last; depart = addDays(depart, 1)) {
-    if (weekday && WEEKDAYS[new Date(dayMs(depart)).getUTCDay()] !== weekday) continue
+    if (weekday && weekdayOf(depart) !== weekday) continue
     for (let days = low; days <= high; days++) {
       const back = addDays(depart, days - 1)
       if (back <= last && !BLACKOUTS.some((b) => b.first_day <= back && depart <= b.last_day)) options.push([depart, back])
@@ -296,7 +308,7 @@ function drawRoute(rng, trip, home, limit) {
     const flying = points.slice(1).map((point, i) => minTravelMinutes(distanceKm(points[i], point)))
     return Math.ceil((sum(flying) + sum(waits.slice(0, via.length))) / 5) * 5
   }
-  while (via.length > 0 && shortest() > limit) via.pop()
+  while (via.length > (km < 12000 ? 0 : 1) && shortest() > limit) via.pop()
   const flown = via.length === 0 ? [ownAirline ?? rng.pick(HOME_AIRLINES)] : via.map((code) => HUBS[code].airline)
   if (via.length > 0 && rng.chance(0.4)) flown.unshift(rng.pick(HOME_AIRLINES))
   const changesAirport = (code) => trip.selfTransfer && SECOND_AIRPORT[code] && rng.chance(0.5)
@@ -330,8 +342,8 @@ function drawOffer(rng, trip, [depart, back]) {
     ...route,
   })
 
-  // From the first hour of a class day to 22:00. New York is 5 hours behind UTC, in summer 4.
-  const takeOff = dayMs(depart) + rng.int((SETTINGS.trips.first_day_from_hour + 5) * 12, 27 * 12) * 5 * MINUTE_MS
+  // From the first hour of the first day to 22:00. New York is 5 hours behind UTC, in summer 4.
+  const takeOff = dayMs(depart) + rng.int((firstHour(depart, home.iata) + 5) * 12, 27 * 12) * 5 * MINUTE_MS
   const outbound = flight(home, abroad(), takeOff, drawRoute(rng, trip, home, limitOut(type)))
 
   // A landing about every 20 minutes from 6:00 to 22:55, without the ones that need a take-off in the early morning.
@@ -664,6 +676,7 @@ function calendarBlock() {
         return_max_travel_minutes: limit === null ? null : limitBack(trip),
       }
     }),
+    terms: TERMS.map(windowView),
     breaks: BREAKS.map(windowView),
     blackouts: BLACKOUTS.map(windowView),
     note: SETTINGS.calendar.note,
@@ -712,7 +725,10 @@ function summaryBundle() {
       cron: SETTINGS.schedule.cron,
       dashboard_url: SETTINGS.dashboard.url,
     },
-    origins: ORIGINS.map(({ iata, name, short_name, metro, lat, lon }) => ({ iata, name, short_name, metro, lat, lon })),
+    origins: ORIGINS.map(({ iata, name, short_name, metro, lat, lon }) => ({
+      iata, name, short_name, metro, lat, lon,
+      class_day_from_hour: SETTINGS.trips.class_day_from_hour[iata] ?? null,
+    })),
     home: { lat: mean(ORIGINS.map((o) => o.lat)), lon: mean(ORIGINS.map((o) => o.lon)) },
     calendar: calendarBlock(),
     stats: {
@@ -892,12 +908,12 @@ function checkFare(fare, city, slot) {
   const { outbound, inbound } = fare
   const where = `${city.code}:${slot.id}`
   const sameDay = inbound.departs.slice(0, 10) === fare.return_date
-  const classDay = slot.break_id === null || BREAKS.some((b) => b.id === slot.break_id && b.first_day === fare.depart_date)
+  const firstDay = slot.break_id === null || BREAKS.some((b) => b.id === slot.break_id && b.first_day === fare.depart_date)
   const hour = Number(outbound.departs.slice(11, 13))
   check(city.airports.includes(outbound.to) && city.airports.includes(inbound.from), `${where} uses the airports of the city`)
   check(SETTINGS.home_areas.some((a) => a.includes(outbound.from) && a.includes(inbound.to)), `${where} ends in its home area`)
   check(slot.options.some(([d, r]) => d === fare.depart_date && r === fare.return_date), `${where} is on possible dates`)
-  check(!classDay || hour >= SETTINGS.trips.first_day_from_hour, `${where} leaves late enough`)
+  check(!firstDay || hour >= firstHour(fare.depart_date, outbound.from), `${where} leaves late enough`)
   check(slot.trip !== 'long_weekend' || sameDay, `${where} flies home on the last day`)
   check(outbound.minutes <= limitOut(slot.trip) && inbound.minutes <= limitBack(slot.trip), `${where} keeps its time limits`)
 }

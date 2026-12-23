@@ -145,7 +145,7 @@ class KiwiProvider:
                     return
                 answers.append((search, answer))
                 fitting += [offer for offer in answer.offers if misfit(trip, offer, self.ctx) is None]
-            searches = follow_ups(trip, answers, self.ctx)
+            searches = follow_ups(trip, answers, fitting, self.ctx)
             if not searches:
                 break
         store.put_answer(trip, fitting, at)

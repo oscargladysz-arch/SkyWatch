@@ -26,8 +26,8 @@ from skywatch.ingest.pipeline import run_ingestion
 from skywatch.ingest.plan import plan_trips
 from skywatch.ingest.provider import ProviderState, provider_status
 from skywatch.models import Flight, LookupRecord, ProviderStatus, StopReason
-from skywatch.trips import Trip, trip_universe
-from tests.fixtures.core import make_ctx, make_offer, make_settings, make_store, small_catalog
+from skywatch.trips import Trip, TripContext, trip_universe
+from tests.fixtures.core import make_ctx, make_offer, make_settings, make_store, make_trip, small_catalog
 
 SAVED = Path(__file__).parent / "fixtures" / "kiwi"
 AT = "2026-12-22T07:17:05Z"  # the start of the run
@@ -196,6 +196,7 @@ def run_loop(
     opening: Sequence[Script] = (),
     notified: Sequence[Script] = (),
     store: OfferStore | None = None,
+    ctx: TripContext = CTX,
     **kiwi: Any,
 ) -> Run:
     """Check these trips; `searches`, `opening` and `notified` are the answers of the server, `kiwi` are settings."""
@@ -209,7 +210,7 @@ def run_loop(
         transport=httpx.MockTransport(server),
         clock=server.clock,
     ) as client:
-        provider = KiwiProvider(settings, CTX, client, clock=server.clock, sleep=server.sleep)
+        provider = KiwiProvider(settings, ctx, client, clock=server.clock, sleep=server.sleep)
         state = provider.run(trips, store, at=AT, report=records.append)
     run = Run(state, records, store, server)
     _check_conduct(run, settings.kiwi.min_gap_seconds)
@@ -394,6 +395,7 @@ def test_a_trip_gets_at_most_four_rounds_and_then_has_its_answer() -> None:
     searches = [
         _page(REK, "a600 d610"),  # back into another home area
         _page(REK, "t650"),  # from New York: too slow
+        _page(REK),  # from Philadelphia
         _page(REK, "h700*14 d750"),  # from Washington: a full list
         _page(REK, "d800*14 d900"),
         _page(REK, "d760"),
@@ -404,6 +406,7 @@ def test_a_trip_gets_at_most_four_rounds_and_then_has_its_answer() -> None:
     assert [(record.follow_up, record.search) for record in run.searches[:-1]] == [
         (False, f"EWR,JFK,PHL,IAD,BWI,DCA {window}, at most 11 h"),
         (True, f"EWR,JFK {window}, at most 11 h"),
+        (True, f"PHL {window}, at most 11 h"),
         (True, f"IAD,BWI,DCA {window}, at most 11 h"),
         (True, f"EWR,JFK {window}, at most 10 h"),
         (True, f"IAD,BWI,DCA {window}, at most 11 h, from $750"),
@@ -414,10 +417,24 @@ def test_a_trip_gets_at_most_four_rounds_and_then_has_its_answer() -> None:
     assert (run.state.checked, run.state.priced) == ({REK.key, LIM.key}, {LIM.key})
 
 
-def test_a_round_in_which_something_fits_is_finished_and_is_the_last() -> None:
-    run = run_loop([REK], [_page(REK, "a600"), _page(REK, "f650 t660"), _page(REK, "d700*15")])
-    assert run.outcomes == ["empty", "found", "empty"]
+def test_a_round_in_which_something_fits_is_finished_and_only_lists_that_go_on_below_its_price_are_followed() -> None:
+    # back into another home area; then from New York and from Philadelphia
+    first_round = [_page(REK, "a600"), _page(REK, "f650 t660"), _page(REK)]
+    run = run_loop([REK], [*first_round, _page(REK, "d700*15")])  # from Washington
+    assert run.outcomes == ["empty", "found", "empty", "empty"]
     assert run.known(REK) == (AT, AT, [650])
+
+    run = run_loop([REK], [*first_round, _page(REK, "d640*14 d645"), _page(REK, "d645*2 f648 d649*12")])
+    assert run.outcomes == ["empty", "found", "empty", "empty", "found"]
+    assert [arguments.get("price_from") for arguments in run.arguments] == [None, None, None, None, 645]
+    assert run.known(REK) == (AT, AT, [648])  # one price per pair of dates
+
+
+def test_the_cheapest_price_of_an_earlier_round_counts_in_every_later_one() -> None:
+    lists = ["f520", "f500 f540", "d300*14 d400", "d480*15", "d400*14 d450", "d481*15", "d450*14 d500", "d482*3"]
+    run = run_loop([WEEKEND], [_page(WEEKEND, text) for text in lists])
+    assert [arguments.get("price_from") for arguments in run.arguments] == [None] * 4 + [400, 481, 450, 482]
+    assert run.known(WEEKEND) == (AT, AT, [500])
 
 
 # ---- what an answer means --------------------------------------------------------------------------
@@ -508,6 +525,27 @@ def test_a_failed_follow_up_counts_like_any_other_search() -> None:
     run = run_loop([REK], [_page(REK, "d700*15"), Reply(400)])
     assert run.outcomes == ["empty", "invalid"]
     assert run.known(REK) == (AT, None, [])
+
+
+@pytest.mark.parametrize(
+    ("last", "kiwi", "stop_reason", "tried"),
+    [
+        pytest.param([Reply(502)], {}, "all_checked", AT, id="the search fails"),
+        pytest.param([Reply(429)], {}, "http_block", "2026-12-16T07:17:05Z", id="hard stop"),
+        pytest.param([], {"max_requests_per_run": 4}, "request_budget", "2026-12-16T07:17:05Z", id="request budget"),
+        pytest.param([], {"time_budget_seconds": 24}, "time_budget", "2026-12-16T07:17:05Z", id="time budget"),
+    ],
+)
+def test_a_trip_keeps_the_prices_it_had_when_the_search_for_a_cheaper_fare_gets_no_answer(
+    last: list[Script], kiwi: dict[str, int], stop_reason: str, tried: str
+) -> None:
+    store = make_store((WEEKEND, "2026-12-16T07:17:05Z", [make_offer(489)]))
+    planned = [_page(WEEKEND, text) for text in ("f500", "", "d300*14 d400", "")]
+    run = run_loop([WEEKEND], [*planned, *last], store=store, **kiwi)
+    assert run.outcomes[:4] == ["found", "empty", "empty", "empty"]
+    assert run.state.stop_reason == stop_reason
+    assert run.known(WEEKEND) == (tried, "2026-12-16T07:17:05Z", [489])
+    assert (run.state.checked, run.state.priced) == (set(), set())
 
 
 # ---- when the run ends -----------------------------------------------------------------------------
@@ -699,15 +737,21 @@ def test_the_last_failure_explains_a_run_without_an_answer(
     assert run.state.notes == []
 
 
-def test_the_saved_answers_of_the_source_become_prices() -> None:
+@pytest.mark.parametrize(
+    ("limit", "to_tokyo", "prices"),
+    [(None, ("found", 4, 2, 1095), [1095]), (1440, ("empty", 4, 0, None), [])],  # those that fit take 28 hours
+    ids=["no limit", "24 hours each way"],
+)
+def test_the_saved_answers_of_the_source_become_prices(limit: int | None, to_tokyo: Any, prices: list[int]) -> None:
+    ctx = make_ctx(date(2026, 12, 22), make_settings({"trips": {"break_11": {"max_travel_minutes": limit}}}))
+    tokyo = make_trip("TYO:break_11@spring-2027", ctx=ctx)
     empty = _saved("search_empty.txt")
-    tokyo = TRIPS["TYO:break_11@spring-2027"]
     searches = [_saved("search_long_weekend.txt"), empty, empty, empty, _saved("search_hidden_city.txt"), empty]
-    run = run_loop([WEEKEND, tokyo], searches, opening=[_saved("initialize.txt")])
+    run = run_loop([WEEKEND, tokyo], searches, opening=[_saved("initialize.txt")], ctx=ctx)
     found = [(record.outcome, record.results, record.fitting, record.cheapest) for record in run.searches]
     nothing = ("empty", 0, 0, None)
-    assert found == [("found", 4, 3, 460), nothing, nothing, nothing, ("found", 4, 2, 1095), nothing]
-    assert (run.known(WEEKEND), run.known(tokyo)) == ((AT, AT, [460, 516]), (AT, AT, [1095]))
+    assert found == [("found", 4, 3, 460), nothing, nothing, nothing, to_tokyo, nothing]
+    assert (run.known(WEEKEND), run.known(tokyo)) == ((AT, AT, [460, 516]), (AT, AT, prices))
     assert run.state.notes == ["1 itinerary skipped (hidden-city tickets)"]
 
 

@@ -24,11 +24,11 @@ const KIWI_LINK = 'Open the booking page at Kiwi.com (opens in a new tab)'
 const GOOGLE_LINK = 'Open Google Flights for these dates (opens in a new tab)'
 const NO_SCORES: Scores = { drop_pct: null, deal_score: null, tier: null, color: null, provisional_value_score: null, provisional_color: null }
 
-/** The texts of §10.7 for the trip rules of the sample data (6 h and 10 h limits, none for the 11-day break); reasonText adds the end. */
+/** The texts of §10.7 for the trip rules of the sample data (limits of 6 h, 10 h and 24 h); reasonText adds the end. */
 const NO_ITINERARY: Readonly<Record<TripType, string>> = {
-  long_weekend: 'The last answer from Kiwi.com had no trip that fits the dates, the home area and the limit of 6 h out and 6 h 45 min back',
-  break_8: 'The last answer from Kiwi.com had no trip that fits the dates, the home area and the limit of 10 h out and 10 h 45 min back',
-  break_11: 'The last answer from Kiwi.com had no trip that fits the dates and the home area',
+  long_weekend: 'The last answer from Kiwi.com had no trip that fits the dates, your departure hours, the home area and the limits of 6 h out and 6 h 45 min back',
+  break_8: 'The last answer from Kiwi.com had no trip that fits the dates, your departure hours, the home area and the limits of 10 h out and 10 h 45 min back',
+  break_11: 'The last answer from Kiwi.com had no trip that fits the dates, your departure hours, the home area and the limit of 24 h each way',
 }
 const REASONS: Readonly<Record<Exclude<NoDataReason, 'no_itinerary'>, string>> = {
   lookup_failed: 'The last check of this trip failed. SkyWatch tries again in one of the next scrapes.',
@@ -36,9 +36,9 @@ const REASONS: Readonly<Record<Exclude<NoDataReason, 'no_itinerary'>, string>> =
   not_checked: 'Not checked yet. SkyWatch gets to every trip within about 3 scrapes.',
 }
 const COMPARE_TITLES: Readonly<Record<TripType, string>> = {
-  long_weekend: 'Compare these dates at Google Flights. It may list trips above the limits of 6 h out and 6 h 45 min back.',
-  break_8: 'Compare these dates at Google Flights. It may list trips above the limits of 10 h out and 10 h 45 min back.',
-  break_11: 'Compare these dates at Google Flights.',
+  long_weekend: 'Compare these dates at Google Flights. It may list flights that SkyWatch leaves out, for example above the limits of 6 h out and 6 h 45 min back.',
+  break_8: 'Compare these dates at Google Flights. It may list flights that SkyWatch leaves out, for example above the limits of 10 h out and 10 h 45 min back.',
+  break_11: 'Compare these dates at Google Flights. It may list flights that SkyWatch leaves out, for example above the limit of 24 h each way.',
 }
 
 function reasonText({ key, trip, no_data_reason: reason, self_transfer: selfTransfer }: TripDetail): string {
@@ -265,14 +265,14 @@ describe('a trip row with a price', () => {
         depart_date: '2027-03-04',
         return_date: '2027-03-14',
         outbound: { from: 'JFK', to: 'APW', departs: '2027-03-04T21:00', arrives: '2027-03-06T07:45', minutes: 1005, stops: ['LAX', 'NAN'], airlines },
-        inbound: { from: 'APW', to: 'EWR', departs: '2027-03-13T22:15', arrives: '2027-03-14T21:40', minutes: 2425, stops: ['NAN', 'LGW/LHR'], airlines },
+        inbound: { from: 'APW', to: 'EWR', departs: '2027-03-13T22:15', arrives: '2027-03-14T04:40', minutes: 1405, stops: ['NAN', 'LGW/LHR'], airlines },
       }),
     )
     expect(flightLines(far.trip)).toEqual([
       'Thu Mar 4, JFK 9:00 PM → APW 7:45 AM +2',
       '16 h 45 min · 2 stops (LAX, NAN) · Fiji Airways',
-      'Sat Mar 13, APW 10:15 PM → EWR 9:40 PM +1',
-      '40 h 25 min · 2 stops (NAN, LGW/LHR) · Fiji Airways',
+      'Sat Mar 13, APW 10:15 PM → EWR 4:40 AM +1',
+      '23 h 25 min · 2 stops (NAN, LGW/LHR) · Fiji Airways',
     ])
     unmount()
 

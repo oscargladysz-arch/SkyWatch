@@ -17,12 +17,13 @@ dashboard on GitHub Pages.
 |---|---|---|---|
 | Long weekend | Thursday to Sunday (4 days), all year | 6 h out, 6 h 45 min back | 15 |
 | Break, 8+ days | 8 to 10 days inside a break | 10 h out, 10 h 45 min back | 55 |
-| Break, 11+ days | 11 to 21 days inside a break | no limit | 119 |
+| Break, 11+ days | 11 to 21 days inside a break | 24 h out, 24 h back | 119 |
 
 The last column counts the cities that are close enough for the limit, judged by distance.
 
 The calendar "GW spring 2027" in `config/settings.yaml` has two breaks: Spring break (March 4 to 14,
-2027) and After graduation (May 17 to July 16, 2027). No trip touches a blackout: fall finals (December
+2027) and After graduation (May 17 to July 16, 2027). Classes are Monday to Thursday from January 11 to
+April 28, 2027, but in spring break only on March 4. No trip touches a blackout: fall finals (December
 11 to 17, 2026), spring finals (May 1 to 7, 2027) and commencement weekend (May 13 to 16, 2027). Winter
 break 2026-27 is not configured; [SETUP.md](SETUP.md#9-things-to-know) shows how to add it.
 
@@ -31,8 +32,11 @@ One city with one trip type, and for a break type with one break, is a *trip*. T
 
 - You leave tomorrow at the earliest and are back home within 365 days.
 - You come back to the area you left: EWR or JFK; PHL; IAD, BWI or DCA.
-- The first day of a long weekend and of a break counts as a class day: no flight leaves home before 5:00 AM
-  on it. The setting `first_day_from_hour` changes the hour.
+- On the first day of a long weekend or a break no flight leaves home before 5:00 AM.
+- When you have class on that day, flights from DCA count from 4:00 PM and flights from IAD and BWI from
+  5:00 PM: your last class ends at 2 PM, and the rest is an estimate of the way to the airport and the
+  check-in. Flights from EWR, JFK and PHL count from 5:00 AM on these days too.
+  [SETUP.md](SETUP.md#9-things-to-know) says how to change the hours.
 - Every connection is on one ticket, except for 15 cities (see below). Tickets on which you would have to
   skip the last flight are left out.
 - The price is for one adult in economy.
@@ -41,7 +45,7 @@ One city with one trip type, and for a break type with one break, is a *trip*. T
 
 Kiwi.com runs a public flight search for AI assistants at `https://mcp.kiwi.com`. It needs no key and
 answers with live fares, at most 15 round trips per search. SkyWatch sends one to four narrow searches
-per trip, and a few more when nothing fits, because a wide search leaves out cheap fares: in trials with
+per trip, and sometimes a few more, because a wide search leaves out cheap fares: in trials with
 20 cities, one search for 11 to 21 days was on average 3% and at worst 25% above the cheapest trip found,
 two searches 0.4% and 5%.
 
@@ -84,9 +88,9 @@ for about a fifth of all trips.
 - **First answer.** Every trip gets its first answer within about 3 scrapes.
 - **Later checks.** After that a trip is checked again about every 3 to 4 scrapes, the best deals in
   every scrape.
-- **No price.** After the first round about a quarter of the trips have none, because Kiwi.com lists no
-  flight that fits. In December 2026 these were more than half of the trips of 8 to 10 days and 6 of the 15
-  long weekends. The trip says why.
+- **No price.** After the first round about a third of the trips have none, because Kiwi.com lists no
+  flight that fits. In December 2026 these were more than half of the trips of 8 to 10 days, a
+  quarter of the longer ones and 7 of the 15 long weekends. The trip says why.
 - **Deal scores and alerts.** They need a price on 7 earlier days: most trips have one after about 22
   scrapes, none before day 8.
 - **Old prices.** A price that was not confirmed for 7 days disappears with the next scrape.
