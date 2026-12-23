@@ -5,7 +5,7 @@ import {
   isStale,
   nextScrape,
   nextScrapeSentence,
-  nextScrapeShort,
+  nextScrapeWords,
   parseCron,
   scrapeMinutes,
   scrapesPerRound,
@@ -60,14 +60,13 @@ describe('the next scrape', () => {
     expect(nextScrape(loadTelemetry().schedule, loadTelemetry().mode, NOW)).toEqual({ kind: 'none' })
   })
 
-  it('reads as the strip cell and as a sentence', () => {
+  it('reads as a clause of the status line and as a sentence', () => {
     const at = '2026-12-08T12:47:42Z'
-    expect(nextScrapeShort({ kind: 'due-from', at }, 'live')).toBe('due from 12:47 UTC')
-    expect(nextScrapeShort({ kind: 'due-now' }, 'live')).toBe('due now')
-    expect(nextScrapeShort({ kind: 'none' }, 'demo')).toBe('none (demo data)')
-    expect(nextScrapeShort({ kind: 'none' }, 'mock')).toBe('none (mock data)')
+    expect(nextScrapeWords({ kind: 'due-from', at })).toBe('due from 12:47 UTC')
+    expect(nextScrapeWords({ kind: 'due-now' })).toBe('due now')
+    expect(nextScrapeWords({ kind: 'none' })).toBeNull()
     expect(nextScrapeSentence({ kind: 'due-from', at })).toBe(
-      "Next scrape: due from Dec 8 12:47 UTC, at GitHub's next hourly trigger after that.",
+      "Next scrape: due from Dec 8, 12:47 UTC, at GitHub's next hourly trigger after that.",
     )
     expect(nextScrapeSentence({ kind: 'due-now' })).toBe("Next scrape: due now, at GitHub's next hourly trigger.")
     expect(nextScrapeSentence({ kind: 'none' })).toBeNull()

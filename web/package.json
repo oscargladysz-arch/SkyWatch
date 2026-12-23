@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "SkyWatch dashboard: 3D deal globe, nation directory, trip prices per nation and pipeline telemetry.",
+  "description": "SkyWatch dashboard: range map and 3D globe of flight deals, trip prices per nation, search rules and scrape health.",
   "engines": {
     "node": ">=24"
   },
@@ -20,12 +20,11 @@
   },
   "dependencies": {
     "@fontsource/b612": "^5.3.0",
-    "@fontsource/jetbrains-mono": "^5.3.0",
+    "d3-geo": "^3.1.2",
     "lucide-react": "^1.84.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-globe.gl": "^2.38.0",
-    "recharts": "^3.11.3",
     "three": "^0.187.0",
     "topojson-client": "^3.1.0",
     "world-atlas": "^2.0.2"
@@ -36,6 +35,7 @@
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.13",
+    "@types/d3-geo": "^3.1.1",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

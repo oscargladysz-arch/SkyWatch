@@ -1,6 +1,6 @@
-/** Health, source and search wording of the telemetry strip and the Telemetry & Health view (ARCHITECTURE.md §10.4, §10.9). */
+/** Health, source and search wording of the status line and the Health page (ARCHITECTURE.md §10.4, §10.9). */
 import type { HealthStatus, LookupStats, OutcomeCounts, ProviderStatus, StopReason, SummarySettings } from '../types/bundles'
-import { formatDuration, plural } from './format'
+import { formatDuration } from './format'
 import { scrapesPerRound } from './schedule'
 
 export function cx(...classes: Array<string | false | null | undefined>): string {
@@ -12,6 +12,12 @@ export const HEALTH_COLOR: Readonly<Record<HealthStatus, string>> = {
   HEALTHY: '#4ADE80',
   DEGRADED: '#FBBF24',
   ERROR: '#EF4444',
+}
+
+export const HEALTH_LABEL: Readonly<Record<HealthStatus, string>> = {
+  HEALTHY: 'Healthy',
+  DEGRADED: 'Degraded',
+  ERROR: 'Error',
 }
 
 export const PROVIDER_TONE: Readonly<Record<ProviderStatus, HealthStatus | 'NEUTRAL'>> = {
@@ -46,11 +52,30 @@ export function providerName(key: string): string {
   return Object.hasOwn(PROVIDER_NAMES, key) ? PROVIDER_NAMES[key] : key
 }
 
+/** The stop reasons that telemetry writes into "… blocked the run: … after N requests". */
+const BLOCK_WORDS: Readonly<Record<string, string>> = {
+  http_block: 'HTTP block',
+  redirect: 'redirect',
+  bot_check: 'bot check',
+}
+
+/**
+ * A health reason of telemetry.json (§15) for people: 'kiwi blocked the run: http_block after 64 requests' becomes
+ * 'Kiwi.com blocked the run after 64 requests (HTTP block)'. Any other reason stays as it is, with a capital.
+ */
+export function reasonText(reason: string): string {
+  const blocked = /^(\w+) blocked the run: (\w+) after (\d+ requests?)$/.exec(reason)
+  if (blocked) return `${providerName(blocked[1])} blocked the run after ${blocked[3]} (${BLOCK_WORDS[blocked[2]] ?? blocked[2]})`
+  const failed = /^(\w+) failed: (.*)$/.exec(reason)
+  if (failed) return `${providerName(failed[1])} failed: ${failed[2]}`
+  return reason.charAt(0).toUpperCase() + reason.slice(1)
+}
+
 /** Why the search loop stopped, in words ("Stopped: …"). */
 export const STOP_REASON_TEXT: Readonly<Record<StopReason, string>> = {
   all_checked: 'every trip was checked',
   time_budget: 'time limit reached',
-  request_budget: 'request limit reached',
+  request_budget: 'search limit reached',
   error_streak: 'too many errors in a row',
   http_block: 'the source blocked the run',
   redirect: 'the source redirected the run',
@@ -72,36 +97,24 @@ export const OUTCOME_LABELS: Readonly<Record<keyof OutcomeCounts, string>> = {
   errors: 'Errors',
 }
 
-/** One line of "What to expect": the words it starts with, and the rest. */
-export interface Expectation {
-  lead: string
-  text: string
-}
-
 /** "What to expect" (§10.9). `lookups` are the searches of the newest run, null without telemetry. */
 export function whatToExpect(
   tripsTotal: number,
   settings: Pick<SummarySettings, 'searches_per_scrape' | 'min_baseline_days' | 'fare_ttl_hours'>,
   lookups: LookupStats | null,
-): Expectation[] {
+): Array<{ name: string; value: string }> {
   const scrapes = scrapesPerRound(tripsTotal, settings.searches_per_scrape, lookups)
   const days = settings.min_baseline_days
   const checks =
     scrapes === 1
-      ? [{ lead: 'First answer', text: 'Every scrape checks every trip.' }]
+      ? [{ name: 'First answer', value: 'every scrape checks every trip' }]
       : [
-          { lead: 'First answer', text: `Every trip gets its first answer within about ${scrapes} scrapes.` },
-          {
-            lead: 'Later checks',
-            text: `After that a trip is checked again about every ${scrapes} to ${scrapes + 1} scrapes, the best deals in every scrape.`,
-          },
+          { name: 'First answer', value: `within about ${scrapes} scrapes` },
+          { name: 'Later checks', value: `every ${scrapes} to ${scrapes + 1} scrapes, the best deals every time` },
         ]
   return [
     ...checks,
-    {
-      lead: 'Deal scores and alerts',
-      text: `They need a price on ${plural(days, 'earlier day')}: most trips have one after about ${scrapes * days + 1} scrapes, none before day ${days + 1}.`,
-    },
-    { lead: 'Old prices', text: `A price that was not confirmed for ${formatDuration(settings.fare_ttl_hours)} disappears with the next scrape.` },
+    { name: 'Deal scores and alerts', value: `after about ${scrapes * days + 1} scrapes, none before day ${days + 1}` },
+    { name: 'Old prices', value: `gone with the next scrape after ${formatDuration(settings.fare_ttl_hours)}` },
   ]
 }

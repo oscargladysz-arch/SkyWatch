@@ -3,18 +3,18 @@ import type { Bags, FlightView, NoDataReason, TripRef, TripType, TripTypeInfo } 
 import { loadSummary } from '../test/fixtures'
 import {
   bagsText,
-  byTripLine,
+  byTripRow,
   cheapestOfText,
   compareTitle,
-  eligibilityLine,
-  flightDetailsText,
-  flightTimesText,
+  distanceText,
   homeAirportsText,
+  legText,
   limitText,
+  listLabel,
   maxStopsText,
+  nationText,
   noDataText,
-  tooFarForLines,
-  tooFarText,
+  reachText,
   tripTypeText,
 } from './tripText'
 
@@ -45,23 +45,14 @@ describe('words for a flight', () => {
     from: 'JFK', to: 'KEF', departs: '2027-06-03T23:10', arrives: '2027-06-04T08:55', minutes: 345, stops: [], airlines: ['Icelandair'],
   }
 
-  it('gives the day and the airports with their local times, and the days a landing is off', () => {
-    expect(flightTimesText(flight)).toBe('Thu Jun 3, JFK 11:10 PM → KEF 8:55 AM +1')
-    expect(flightTimesText({ ...flight, departs: '2027-06-03T08:25', arrives: '2027-06-03T17:35' })).toBe('Thu Jun 3, JFK 8:25 AM → KEF 5:35 PM')
-    const syd = { ...flight, to: 'SYD', departs: '2027-03-04T21:00', arrives: '2027-03-06T07:45' }
-    expect(flightTimesText(syd)).toBe('Thu Mar 4, JFK 9:00 PM → SYD 7:45 AM +2')
-    const apw = { ...flight, from: 'APW', to: 'EWR', departs: '2027-03-13T01:05', arrives: '2027-03-12T22:40' }
-    expect(flightTimesText(apw)).toBe('Sat Mar 13, APW 1:05 AM → EWR 10:40 PM −1')
-  })
-
-  it('gives the travel time, the airports where you change planes and the airlines the source names', () => {
-    expect(flightDetailsText(flight)).toBe('5 h 45 min · nonstop · Icelandair')
-    expect(flightDetailsText({ ...flight, airlines: [] })).toBe('5 h 45 min · nonstop')
-    expect(flightDetailsText({ ...flight, minutes: 590, stops: ['DUB'], airlines: ['JetBlue', 'Aer Lingus'] })).toBe(
-      '9 h 50 min · 1 stop (DUB) · JetBlue, Aer Lingus',
+  it('gives the direction, the day, the travel time, where you change planes and the airlines the source names', () => {
+    expect(legText('Out', flight)).toBe('Out Thu Jun 3, 5 h 45 min, nonstop, Icelandair')
+    expect(legText('Back', { ...flight, airlines: [] })).toBe('Back Thu Jun 3, 5 h 45 min, nonstop')
+    expect(legText('Out', { ...flight, minutes: 590, stops: ['DUB'], airlines: ['JetBlue', 'Aer Lingus'] })).toBe(
+      'Out Thu Jun 3, 9 h 50 min, 1 stop (DUB), JetBlue and Aer Lingus',
     )
-    expect(flightDetailsText({ ...flight, minutes: 1005, stops: ['LAX', 'NAN'] })).toBe('16 h 45 min · 2 stops (LAX, NAN) · Icelandair')
-    expect(flightDetailsText({ ...flight, minutes: 720, stops: ['LGW/LHR'] })).toBe('12 h · 1 stop (LGW/LHR) · Icelandair')
+    expect(legText('Out', { ...flight, minutes: 1005, stops: ['LAX', 'NAN'] })).toBe('Out Thu Jun 3, 16 h 45 min, 2 stops (LAX, NAN), Icelandair')
+    expect(legText('Out', { ...flight, minutes: 720, stops: ['LGW/LHR'] })).toBe('Out Thu Jun 3, 12 h, 1 stop (LGW/LHR), Icelandair')
   })
 
   it('writes the larger number of stops of both directions as an upper bound', () => {
@@ -144,33 +135,30 @@ describe('trip type rules', () => {
   })
 
   it('describes each trip type', () => {
-    expect(tripTypeText(longWeekend)).toBe('Long weekend: leave on a Thursday, come back on Sunday (4 days).')
-    expect(tripTypeText(break8)).toBe('Break, 8+ days: 8 to 10 days inside a break.')
-    expect(tripTypeText(break11)).toBe('Break, 11+ days: 11 to 21 days inside a break.')
-    expect(tripTypeText({ ...break8, days_max: 8 })).toBe('Break, 8+ days: 8 days inside a break.')
-    expect(tripTypeText({ ...break11, enabled: false })).toBe('Break, 11+ days: switched off.')
+    expect(tripTypeText(longWeekend)).toBe('Leave on a Thursday, come back on Sunday: 4 days.')
+    expect(tripTypeText(break8)).toBe('8 to 10 days inside a break.')
+    expect(tripTypeText(break11)).toBe('11 to 21 days inside a break.')
+    expect(tripTypeText({ ...break8, days_max: 8 })).toBe('8 days inside a break.')
+    expect(tripTypeText({ ...break11, enabled: false })).toBe('Switched off.')
   })
 })
 
-describe('eligibility', () => {
-  it('lists the trip types a city is looked for and those it is too far for', () => {
-    expect(eligibilityLine(['long_weekend', 'break_8', 'break_11'], tripTypes)).toBe(
-      'Looked for: Long weekend · Break, 8+ days · Break, 11+ days',
-    )
-    expect(eligibilityLine(['break_11'], tripTypes)).toBe('Looked for: Break, 11+ days')
-    expect(tooFarForLines(['break_8', 'break_11'], tripTypes)).toEqual(['Too far for: Long weekend (limit 6 h each way)'])
-    expect(tooFarForLines(['break_11'], tripTypes)).toEqual([
-      'Too far for: Long weekend (limit 6 h each way)',
-      'Too far for: Break, 8+ days (limit 10 h each way)',
-    ])
-    expect(tooFarForLines(['long_weekend', 'break_8', 'break_11'], tripTypes)).toEqual([])
-    expect(tooFarForLines(['break_11'], [{ ...longWeekend, enabled: false }])).toEqual([])
+describe('where a city is', () => {
+  it('gives the distance and the shortest travel time the distance allows', () => {
+    expect(distanceText({ distance_km: 2267.4, min_travel_minutes: 175 })).toBe('2,267 km from home, about 2 h 55 min each way at best.')
   })
 
-  it('says how far the nearest city is when none qualifies', () => {
-    expect(tooFarText(longWeekend, 401)).toBe(
-      'Long weekend: too far. By distance alone the trip takes at least about 6 h 41 min each way; the limit is 6 h.',
-    )
+  it('names the trip types a city is looked for and those it is too far for', () => {
+    expect(reachText(['long_weekend', 'break_8', 'break_11'], tripTypes)).toBe('Close enough for every trip type.')
+    expect(reachText(['break_8', 'break_11'], tripTypes)).toBe('Looked for: Break, 8+ days and Break, 11+ days. Too far for: Long weekend.')
+    expect(reachText(['break_11'], tripTypes)).toBe('Looked for: Break, 11+ days. Too far for: Long weekend and Break, 8+ days.')
+    expect(reachText([], tripTypes)).toBe('Too far for every trip type.')
+  })
+
+  it('leaves out a trip type that is switched off or that the city has without a limit', () => {
+    const off = tripTypes.map((t) => (t.trip === 'long_weekend' ? { ...t, enabled: false } : t))
+    expect(reachText(['break_8', 'break_11'], off)).toBe('Close enough for every trip type.')
+    expect(reachText(['break_11'], off)).toBe('Looked for: Break, 11+ days. Too far for: Break, 8+ days.')
   })
 
   it('writes the home airport count as a word', () => {
@@ -179,6 +167,26 @@ describe('eligibility', () => {
     expect(cheapestOfText(6)).toBe('cheapest of your six home airports')
     expect(cheapestOfText(1)).toBe('cheapest of your one home airport')
     expect(cheapestOfText(12)).toBe('cheapest of your 12 home airports')
+  })
+})
+
+describe('words for a nation', () => {
+  const nation = { region: 'Caribbean', continent: 'Americas', trips_total: 5, trips_with_fares: 2, trips_verified: 1 }
+
+  it('says where it is and how far its trips are', () => {
+    expect(nationText(nation)).toBe('Caribbean, Americas. 2 of 5 trips have a price, 1 has a deal score.')
+    expect(nationText({ ...nation, trips_verified: 2 })).toBe('Caribbean, Americas. 2 of 5 trips have a price, 2 have a deal score.')
+    expect(nationText({ ...nation, trips_total: 1, trips_with_fares: 1, trips_verified: 0 })).toBe(
+      'Caribbean, Americas. 1 of 1 trip has a price, none has a deal score.',
+    )
+    expect(nationText({ ...nation, region: 'Oceania', continent: 'Oceania', trips_with_fares: 0, trips_verified: 0 })).toBe(
+      'Oceania. None of 5 trips has a price.',
+    )
+  })
+
+  it('writes the label of a trip inside a sentence', () => {
+    expect(listLabel('Spring break, 11+ days')).toBe('spring break 11+ days')
+    expect(listLabel('Long weekend')).toBe('long weekend')
   })
 })
 
@@ -202,22 +210,15 @@ describe('best price per trip type (§10.7)', () => {
   const far = { eligible: ['break_8', 'break_11'] as TripType[], min_travel_minutes: 747 }
   const farther = { eligible: [] as TripType[], min_travel_minutes: 812 }
 
-  it('shows the price, the dates, the deal and the age', () => {
-    expect(byTripLine(longWeekend, rek, [reykjavik], settings, NOW)).toBe(
-      'Long weekend: $338 · Thu Jun 3 → Sun Jun 6 · −26% vs usual · checked within the last hour',
-    )
-  })
-
-  it('shows the warming pill for a trip without a deal score', () => {
-    expect(byTripLine(break8, lim, [reykjavik], settings, NOW)).toBe(
-      'Break, 8+ days: $598 · Fri Mar 5 → Fri Mar 12 · Warming up 2/3 days · checked 2 days ago',
-    )
+  it('gives the dates and the age of the cheapest trip of the type', () => {
+    expect(byTripRow(longWeekend, rek, [reykjavik], NOW)).toEqual({ kind: 'priced', trip: rek, detail: 'Jun 3 to 6, under 1 h ago' })
+    expect(byTripRow(break8, lim, [reykjavik], NOW)).toEqual({ kind: 'priced', trip: lim, detail: 'Mar 5 to 12, 2 d ago' })
   })
 
   it('says "no price" while a city qualifies and "too far" when none does', () => {
-    expect(byTripLine(longWeekend, null, [reykjavik], settings, NOW)).toBe('Long weekend: no price')
-    expect(byTripLine(longWeekend, null, [farther, far], settings, NOW)).toBe(
-      'Long weekend: too far. By distance alone the trip takes at least about 12 h 27 min each way; the limit is 6 h.',
-    )
+    expect(byTripRow(longWeekend, null, [reykjavik], NOW)).toEqual({ kind: 'no-price', trip: null, detail: null })
+    expect(byTripRow(longWeekend, null, [farther, far], NOW)).toEqual({
+      kind: 'too-far', trip: null, detail: 'Too far, about 12 h 27 min each way',
+    })
   })
 })

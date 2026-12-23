@@ -1,37 +1,37 @@
-import { AlertTriangle, BadgeCheck, MapPinned } from 'lucide-react'
 import type { ReactNode, RefObject } from 'react'
-import type { CalendarBlock, CityDetail, NationBundle, NationCoverage, NationSummary, SummarySettings } from '../../types/bundles'
-import { NoDataPill, WarmingPill } from '../../components/ui'
+import type { CalendarBlock, CityDetail, NationBundle, NationSummary, SummarySettings, TripTypeInfo } from '../../types/bundles'
+import { Note, Verdict } from '../../components/ui'
 import { activeTripTypes } from '../../lib/deals'
-import { byTripLine } from '../../lib/tripText'
+import { formatUsd } from '../../lib/format'
+import { byTripRow, nationText } from '../../lib/tripText'
 import { CityCard } from './CityCard'
 
-const COVERAGE_TITLES: Readonly<Record<NationCoverage, string>> = {
-  LIVE: 'At least one trip of this nation has a deal score.',
-  WARMING_UP: 'Trips of this nation have prices, but none has a deal score yet.',
-  NO_DATA: 'No trip of this nation has a price.',
+interface BestPriceProps {
+  typeInfo: TripTypeInfo
+  nation: NationSummary
+  cities: readonly CityDetail[]
+  requiredDays: number
+  nowMs: number
 }
 
-/** "Deal scores", "Warming up" or "No price" (§10.7). */
-function CoveragePill({ coverage }: { coverage: NationCoverage }) {
-  const title = COVERAGE_TITLES[coverage]
-  if (coverage === 'LIVE') {
-    return (
-      <span
-        title={title}
-        className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-ok/40 bg-ok/10 px-1.5 py-[3px] text-2xs leading-none text-ok"
-      >
-        <BadgeCheck aria-hidden className="size-3" strokeWidth={2.25} />
-        Deal scores
+/** The cheapest trip of one type: its dates and age, price and verdict, or why there is none. */
+function BestPrice({ typeInfo, nation, cities, requiredDays, nowMs }: BestPriceProps) {
+  const { kind, trip, detail } = byTripRow(typeInfo, nation.by_trip[typeInfo.trip], cities, nowMs)
+  return (
+    <li className="flex min-h-12 items-center gap-2 border-t border-line py-1">
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span>{typeInfo.label}</span>
+        {detail !== null && <span className="text-xs text-ink-2">{detail}</span>}
       </span>
-    )
-  }
-  return <span title={title}>{coverage === 'WARMING_UP' ? <WarmingPill>Warming up</WarmingPill> : <NoDataPill>No price</NoDataPill>}</span>
+      {trip !== null && <b className="text-lg">{formatUsd(trip.price_usd)}</b>}
+      {kind !== 'too-far' && <Verdict trip={trip} requiredDays={requiredDays} />}
+    </li>
+  )
 }
 
 interface NationHeaderProps {
   nation: NationSummary
-  /** The cities of the nation file; the lines per trip type need them, so they wait for the file. */
+  /** The cities of the nation file; the rows per trip type need them, so they wait for the file. */
   cities: readonly CityDetail[] | null
   calendar: CalendarBlock
   settings: SummarySettings
@@ -41,47 +41,30 @@ interface NationHeaderProps {
 
 function NationHeader({ nation, cities, calendar, settings, nowMs, headingRef }: NationHeaderProps) {
   const tripTypes = activeTripTypes(calendar)
-  const linesId = `best-per-trip-${nation.iso2}`
+  const rowsId = `best-per-trip-${nation.iso2}`
   return (
-    <header className="space-y-2.5 border-b border-line px-4 pt-3 pb-4">
-      <div className="flex items-baseline gap-2.5 pr-9">
-        <h2 ref={headingRef} tabIndex={-1} className="min-w-0 text-[1.375rem] leading-tight font-bold text-ink outline-none">
+    <header className="flex flex-col gap-2.5">
+      <div className="flex flex-wrap items-baseline gap-x-2.5 pr-12">
+        <h2 ref={headingRef} tabIndex={-1} className="min-w-0 text-4xl font-bold outline-none">
           {nation.name}
         </h2>
-        <span className="num text-xs text-ink-3">{nation.iso2}</span>
+        <span className="text-ink-2">{nation.iso2}</span>
       </div>
-      <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-ink-2">
-        <span>{nation.region === nation.continent ? nation.region : `${nation.region} · ${nation.continent}`}</span>
-        <CoveragePill coverage={nation.coverage} />
-      </p>
-      <p className="text-2xs text-ink-3">
-        Trips with a price <span className="num text-ink-2">{nation.trips_with_fares}</span> of{' '}
-        <span className="num text-ink-2">{nation.trips_total}</span>
-      </p>
-      {nation.is_gateway && nation.gateway_note && (
-        <p className="flex items-start gap-2 rounded border border-line bg-obsidian/60 px-2.5 py-2 text-xs text-ink-2">
-          <MapPinned aria-hidden className="mt-px size-4 shrink-0 text-ink-3" />
-          <span>
-            <span className="font-bold text-ink">Gateway:</span> {nation.gateway_note}
-          </span>
-        </p>
-      )}
+      <p>{nationText(nation)}</p>
+      {nation.is_gateway && nation.gateway_note && <Note lead="Gateway">{nation.gateway_note}</Note>}
       {nation.restricted && (
-        <p className="flex items-start gap-2 rounded border border-caution/40 bg-caution/[0.06] px-2.5 py-2 text-xs text-ink-2">
-          <AlertTriangle aria-hidden className="mt-px size-4 shrink-0 text-caution" />
-          <span>
-            <span className="font-bold text-caution">Restricted{nation.restriction_note ? ':' : '.'}</span> {nation.restriction_note}
-          </span>
-        </p>
+        <Note lead="Restricted" caution>
+          {nation.restriction_note ?? ''}
+        </Note>
       )}
       {cities && tripTypes.length > 0 && (
-        <section aria-labelledby={linesId} className="space-y-1">
-          <h3 id={linesId} className="text-2xs font-bold text-ink-3">
+        <section aria-labelledby={rowsId}>
+          <h3 id={rowsId} className="pb-1 font-bold">
             Best price per trip type
           </h3>
-          <ul className="space-y-0.5 text-xs text-ink-2">
+          <ul>
             {tripTypes.map((t) => (
-              <li key={t.trip}>{byTripLine(t, nation.by_trip[t.trip], cities, settings, nowMs)}</li>
+              <BestPrice key={t.trip} typeInfo={t} nation={nation} cities={cities} requiredDays={settings.min_baseline_days} nowMs={nowMs} />
             ))}
           </ul>
         </section>
@@ -103,17 +86,17 @@ interface NationDetailProps {
   focusedCity: string | null
   onToggleCity: (code: string) => void
   headingRef?: RefObject<HTMLHeadingElement | null>
-  /** Shown in place of the city cards while there is no nation file. */
+  /** Shown in place of the cities while there is no nation file. */
   status?: ReactNode
 }
 
 /**
- * The drill-down of one nation (§10.7): the header with the best price per trip type, then one card per city.
+ * One nation (§10.7): the header with the best price per trip type, then its cities with their trips.
  * The header stays mounted while the file loads, so keyboard focus on its heading survives the load.
  */
 export function NationDetail({ nation, bundle, calendar, settings, scrapes, nowMs, focusedCity, onToggleCity, headingRef, status }: NationDetailProps) {
   return (
-    <div className="nation-container" data-testid={`nation-detail-${nation.iso2}`}>
+    <div className="flex flex-col gap-5 p-4 sm:px-6 sm:py-5" data-testid={`nation-detail-${nation.iso2}`}>
       <NationHeader
         nation={nation}
         cities={bundle?.cities ?? null}
@@ -123,12 +106,13 @@ export function NationDetail({ nation, bundle, calendar, settings, scrapes, nowM
         headingRef={headingRef}
       />
       {bundle ? (
-        <ol aria-label={`Cities in ${nation.name}`} className="space-y-3 px-3 py-3">
+        <ol aria-label={`Cities in ${nation.name}`} className="flex flex-col gap-8">
           {bundle.cities.map((c) => (
             <li key={c.code}>
               <CityCard
                 city={c}
                 tripTypes={calendar.trip_types}
+                gatewayNote={c.gateway_note === nation.gateway_note ? null : c.gateway_note}
                 settings={settings}
                 scrapes={scrapes}
                 nowMs={nowMs}

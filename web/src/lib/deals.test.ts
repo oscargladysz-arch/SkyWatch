@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Scores } from '../types/bundles'
 import { loadSummary } from '../test/fixtures'
 import { NO_DATA_COLOR, WARMING_COLOR } from './colors'
-import { SOURCE_LABELS, SOURCE_TITLES, activeTripTypes, isDeal, tripColor, warmupText, warmupTitle } from './deals'
+import { SOURCE_LABELS, SOURCE_TITLES, activeTripTypes, isDeal, tripColor, warmupDays, warmupText, warmupTitle } from './deals'
 
 const scores = (partial: Partial<Scores>): Scores => ({
   drop_pct: null, deal_score: null, tier: null, color: null, provisional_value_score: null, provisional_color: null, ...partial,
@@ -35,9 +35,11 @@ describe('trip colors', () => {
 
 describe('texts', () => {
   it('counts the days with a price against the requirement', () => {
-    expect(warmupText(2, 3)).toBe('Warming up 2/3 days')
-    expect(warmupText(5, 3)).toBe('Warming up 3/3 days')
-    expect(warmupText(0, 1)).toBe('Warming up 0/1 day')
+    expect(warmupText(2, 3)).toBe('Warming up, 2 of 3 days')
+    expect(warmupText(5, 3)).toBe('Warming up, 3 of 3 days')
+    expect(warmupText(0, 1)).toBe('Warming up, 0 of 1 day')
+    expect(warmupDays(5, 3)).toEqual({ done: 3, text: '3 of 3 days' })
+    expect(warmupDays(-1, 7)).toEqual({ done: 0, text: '0 of 7 days' })
   })
 
   it('explains why a price seen today for the first time counts as 0 days', () => {

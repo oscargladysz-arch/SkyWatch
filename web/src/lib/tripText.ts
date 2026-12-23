@@ -2,21 +2,19 @@
  * The texts about trips (ARCHITECTURE.md §10.2, §10.7, §10.8): flights, stops and bags, travel-time limits, reasons
  * without a price, eligibility and the best price per trip type. Trip labels come from the bundles, never from this file.
  */
-import type { Bags, CityDetail, FlightView, SummarySettings, TripDetail, TripRef, TripType, TripTypeInfo, Weekday } from '../types/bundles'
-import { warmupText } from './deals'
-import {
-  formatAge,
-  formatClock,
-  formatDateRange,
-  formatDay,
-  formatDayOffset,
-  formatDuration,
-  formatMinutes,
-  formatPriceDelta,
-  formatUsd,
-  numberWord,
-  plural,
-} from './format'
+import type {
+  Bags,
+  CityDetail,
+  FlightView,
+  NationSummary,
+  SummarySettings,
+  TripDetail,
+  TripRef,
+  TripType,
+  TripTypeInfo,
+  Weekday,
+} from '../types/bundles'
+import { formatAgeShort, formatDates, formatDay, formatDuration, formatKm, formatMinutes, numberWord, plural } from './format'
 
 const WEEKDAY_NAMES: readonly Weekday[] = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']
 const WEEKDAY_WORDS: Readonly<Record<Weekday, string>> = {
@@ -57,14 +55,9 @@ export function maxStopsText(stops: number): string {
   return stops === 0 ? 'nonstop' : `up to ${plural(stops, 'stop')}`
 }
 
-/** 'Thu Jun 3, JFK 11:10 PM → KEF 8:55 AM +1': the day of the take-off, then both airports with their local times. */
-export function flightTimesText({ from, to, departs, arrives }: FlightView): string {
-  return `${formatDay(departs)}, ${from} ${formatClock(departs)} → ${to} ${formatClock(arrives)}${formatDayOffset(departs, arrives)}`
-}
-
-/** '5 h 45 min · nonstop · Icelandair', without the airlines when the source does not name them. */
-export function flightDetailsText({ minutes, stops, airlines }: FlightView): string {
-  return [formatMinutes(minutes), stopsText(stops), airlines.join(', ')].filter(Boolean).join(' · ')
+/** The line under a flight: 'Out Thu Jun 3, 5 h 45 min, nonstop, Icelandair', without the airlines when the source does not name them. */
+export function legText(direction: 'Out' | 'Back', { departs, minutes, stops, airlines }: FlightView): string {
+  return [`${direction} ${formatDay(departs)}`, formatMinutes(minutes), stopsText(stops), listText(airlines)].filter(Boolean).join(', ')
 }
 
 /** 'Personal item, cabin bag and 2 checked bags included' or 'No bags included'. */
@@ -121,56 +114,67 @@ export function limitText({ max_travel_minutes: out, return_max_travel_minutes: 
 }
 
 /**
- * The rule of a trip type on the "What SkyWatch looks for" page (§10.8): 'Long weekend: leave on a Thursday,
- * come back on Sunday (4 days).', 'Break, 8+ days: 8 to 10 days inside a break.' or 'Break, 8+ days: switched off.'
+ * The rule of a trip type on the "What SkyWatch looks for" page (§10.8), under its label: 'Leave on a Thursday, come back
+ * on Sunday: 4 days.', '8 to 10 days inside a break.' or 'Switched off.'
  */
 export function tripTypeText(typeInfo: TripTypeInfo): string {
-  const { label, days_min: daysMin, days_max: daysMax } = typeInfo
-  if (!typeInfo.enabled) return `${label}: switched off.`
+  const { days_min: daysMin, days_max: daysMax } = typeInfo
+  if (!typeInfo.enabled) return 'Switched off.'
   if (typeInfo.depart_weekday !== null) {
     const back = WEEKDAY_NAMES[(WEEKDAY_NAMES.indexOf(typeInfo.depart_weekday) + daysMin - 1) % 7]
-    const leave = WEEKDAY_WORDS[typeInfo.depart_weekday]
-    return `${label}: leave on a ${leave}, come back on ${WEEKDAY_WORDS[back]} (${plural(daysMin, 'day')}).`
+    return `Leave on a ${WEEKDAY_WORDS[typeInfo.depart_weekday]}, come back on ${WEEKDAY_WORDS[back]}: ${plural(daysMin, 'day')}.`
   }
-  return `${label}: ${daysMin === daysMax ? '' : `${daysMin} to `}${plural(daysMax, 'day')} inside a break.`
+  return `${daysMin === daysMax ? '' : `${daysMin} to `}${plural(daysMax, 'day')} inside a break.`
 }
 
-/** 'Looked for: Long weekend · Break, 8+ days · Break, 11+ days': the trip types a city is eligible for. */
-export function eligibilityLine(eligible: readonly TripType[], tripTypes: readonly TripTypeInfo[]): string {
-  const labels = tripTypes.filter((t) => eligible.includes(t.trip)).map((t) => t.label)
-  return `Looked for: ${labels.length > 0 ? labels.join(' · ') : 'no trip type'}`
+/** '2,267 km from home, about 2 h 55 min each way at best.': the shortest time the distance allows, not a flight. */
+export function distanceText(city: Pick<CityDetail, 'distance_km' | 'min_travel_minutes'>): string {
+  return `${formatKm(city.distance_km)} from home, about ${formatMinutes(city.min_travel_minutes)} each way at best.`
 }
 
-/** 'Too far for: Long weekend (limit 6 h each way)', one line per switched-on trip type the city is too far for. */
-export function tooFarForLines(eligible: readonly TripType[], tripTypes: readonly TripTypeInfo[]): string[] {
-  return tripTypes
-    .filter((t) => t.enabled && t.max_travel_minutes !== null && !eligible.includes(t.trip))
-    .map((t) => `Too far for: ${t.label} (limit ${formatMinutes(t.max_travel_minutes)} each way)`)
+/** 'Close enough for every trip type.' or 'Looked for: Break, 11+ days. Too far for: Long weekend and Break, 8+ days.' */
+export function reachText(eligible: readonly TripType[], tripTypes: readonly TripTypeInfo[]): string {
+  const near = tripTypes.filter((t) => eligible.includes(t.trip)).map((t) => t.label)
+  const far = tripTypes.filter((t) => t.enabled && t.max_travel_minutes !== null && !eligible.includes(t.trip)).map((t) => t.label)
+  if (far.length === 0) return 'Close enough for every trip type.'
+  if (near.length === 0) return 'Too far for every trip type.'
+  return `Looked for: ${listText(near)}. Too far for: ${listText(far)}.`
 }
 
-/** The header line of a trip type that no city of the nation is eligible for (§10.7). */
-export function tooFarText(typeInfo: TripTypeInfo, minTravelMinutes: number): string {
-  const least = formatMinutes(minTravelMinutes)
-  return `${typeInfo.label}: too far. By distance alone the trip takes at least about ${least} each way; the limit is ${formatMinutes(typeInfo.max_travel_minutes)}.`
+/** 'Caribbean, Americas. 2 of 5 trips have a price, 1 has a deal score.' */
+export function nationText(
+  n: Pick<NationSummary, 'region' | 'continent' | 'trips_total' | 'trips_with_fares' | 'trips_verified'>,
+): string {
+  const where = n.region === n.continent ? n.region : `${n.region}, ${n.continent}`
+  const trips = plural(n.trips_total, 'trip')
+  if (n.trips_with_fares === 0) return `${where}. None of ${trips} has a price.`
+  const have = (count: number) => (count === 1 ? 'has' : 'have')
+  const scored = n.trips_verified === 0 ? 'none has' : `${n.trips_verified} ${have(n.trips_verified)}`
+  return `${where}. ${n.trips_with_fares} of ${trips} ${have(n.trips_with_fares)} a price, ${scored} a deal score.`
 }
 
-/**
- * The line of one trip type under "Best price per trip type" in the nation header (§10.7): the cheapest
- * trip of the type (ref, from nation.by_trip), 'no price' while a city is eligible, else 'too far'.
- */
-export function byTripLine(
+/** The label of a trip after the name of a city: 'Spring break, 11+ days' becomes 'spring break 11+ days'. */
+export function listLabel(label: string): string {
+  return label.charAt(0).toLowerCase() + label.slice(1).replace(', ', ' ')
+}
+
+/** One trip type under "Best price per trip type" in the nation header (§10.7). */
+export type ByTripRow =
+  | { kind: 'priced'; trip: TripRef; detail: string }
+  | { kind: 'no-price'; trip: null; detail: null }
+  | { kind: 'too-far'; trip: null; detail: string }
+
+/** The cheapest trip of the type (ref, from nation.by_trip), no-price while a city is eligible, else too-far. */
+export function byTripRow(
   typeInfo: TripTypeInfo,
   ref: TripRef | null,
   cities: readonly Pick<CityDetail, 'eligible' | 'min_travel_minutes'>[],
-  settings: Pick<SummarySettings, 'min_baseline_days'>,
   nowMs: number,
-): string {
+): ByTripRow {
   if (ref !== null) {
-    const drop = ref.status === 'VERIFIED' ? ref.scores.drop_pct : null
-    const pill = drop !== null ? `${formatPriceDelta(drop)} vs usual` : warmupText(ref.sample_days, settings.min_baseline_days)
-    const dates = formatDateRange(ref.depart_date, ref.return_date)
-    return `${typeInfo.label}: ${formatUsd(ref.price_usd)} · ${dates} · ${pill} · checked ${formatAge(ref.observed_at, nowMs)}`
+    return { kind: 'priced', trip: ref, detail: `${formatDates(ref.depart_date, ref.return_date)}, ${formatAgeShort(ref.observed_at, nowMs)}` }
   }
-  if (cities.some((c) => c.eligible.includes(typeInfo.trip))) return `${typeInfo.label}: no price`
-  return tooFarText(typeInfo, Math.min(...cities.map((c) => c.min_travel_minutes)))
+  if (cities.some((c) => c.eligible.includes(typeInfo.trip))) return { kind: 'no-price', trip: null, detail: null }
+  const least = formatMinutes(Math.min(...cities.map((c) => c.min_travel_minutes)))
+  return { kind: 'too-far', trip: null, detail: `Too far, about ${least} each way` }
 }

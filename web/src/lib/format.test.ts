@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  escapeHtml,
   formatAge,
   formatAgeShort,
   formatCalendarDay,
   formatClock,
   formatDateRange,
+  formatDates,
   formatDay,
   formatDayOffset,
   formatDuration,
@@ -16,12 +16,14 @@ import {
   formatMinutes,
   formatPct,
   formatPriceDelta,
+  formatPriceDeltaShort,
   formatPriceDeltaPrecise,
   formatRelative,
+  formatSeconds,
   formatTrip,
   formatUsd,
   formatUtc,
-  formatUtcShort,
+  formatUtcDay,
   formatUtcTime,
   numberWord,
   parseCalendarDate,
@@ -64,9 +66,16 @@ describe('calendar dates (no timezone shifting)', () => {
   })
 
   it('formats a trip with its days', () => {
-    expect(formatTrip('2027-06-03', '2027-06-06', 4)).toBe('Thu Jun 3 → Sun Jun 6 · 4 days')
-    expect(formatTrip('2027-03-05', '2027-03-12', 8)).toBe('Fri Mar 5 → Fri Mar 12 · 8 days')
-    expect(formatDateRange('2027-06-10', '2027-06-13')).toBe('Thu Jun 10 → Sun Jun 13')
+    expect(formatTrip('2027-06-03', '2027-06-06', 4)).toBe('Thu Jun 3 to Sun Jun 6, 4 days')
+    expect(formatTrip('2027-03-05', '2027-03-12', 8)).toBe('Fri Mar 5 to Fri Mar 12, 8 days')
+    expect(formatDateRange('2027-06-10', '2027-06-13')).toBe('Thu Jun 10 to Sun Jun 13')
+  })
+
+  it('names the month once in a short range that stays in it', () => {
+    expect(formatDates('2027-03-04', '2027-03-14')).toBe('Mar 4 to 14')
+    expect(formatDates('2027-05-24', '2027-06-11')).toBe('May 24 to Jun 11')
+    expect(formatDates('2026-12-30', '2027-01-06')).toBe('Dec 30 to Jan 6')
+    expect(formatDates('2027-03-04', 'soon')).toBe('n/a')
   })
 
   it('formats a calendar day with the year', () => {
@@ -145,11 +154,14 @@ describe('numbers', () => {
   })
 
   it('shows the price against the usual price (drop_pct positive = cheaper)', () => {
-    expect(formatPriceDelta(27.3)).toBe('−27%')
-    expect(formatPriceDelta(-14)).toBe('+14%')
-    expect(formatPriceDelta(0)).toBe('0%')
-    expect(formatPriceDelta(4.5)).toBe('−5%')
-    expect(formatPriceDelta(-0.4)).toBe('0%')
+    expect(formatPriceDelta(27.3)).toBe('27% below usual')
+    expect(formatPriceDelta(-14)).toBe('14% above usual')
+    expect(formatPriceDelta(0)).toBe('At the usual price')
+    expect(formatPriceDelta(4.5)).toBe('5% below usual')
+    expect(formatPriceDelta(-0.4)).toBe('At the usual price')
+    expect(formatPriceDeltaShort(27.3)).toBe('27% below')
+    expect(formatPriceDeltaShort(-14)).toBe('14% above')
+    expect(formatPriceDeltaShort(0.4)).toBe('At usual')
     expect(formatPriceDeltaPrecise(26.2, 458)).toBe('26.2% below the usual price of $458')
     expect(formatPriceDeltaPrecise(-12, 1234)).toBe('12.0% above the usual price of $1,234')
     expect(formatPriceDeltaPrecise(26.2)).toBe('26.2% below the usual price')
@@ -165,6 +177,16 @@ describe('numbers', () => {
     expect(formatLatency(8190)).toBe('8.2 s')
     expect(formatLatency(12_400)).toBe('12.4 s')
     expect(formatLatency(null)).toBe('n/a')
+  })
+
+  it('writes how long a run took', () => {
+    expect(formatSeconds(0)).toBe('0 s')
+    expect(formatSeconds(45.4)).toBe('45 s')
+    expect(formatSeconds(59.6)).toBe('1 min')
+    expect(formatSeconds(120)).toBe('2 min')
+    expect(formatSeconds(985)).toBe('16 min 25 s')
+    expect(formatSeconds(3725)).toBe('1 h 2 min')
+    expect(formatSeconds(null)).toBe('n/a')
   })
 
   it('formats travel times', () => {
@@ -199,9 +221,11 @@ describe('time', () => {
 
   it('formats relative times', () => {
     expect(formatRelative('2026-11-30T08:29:40Z', now)).toBe('just now')
-    expect(formatRelative('2026-11-30T06:16:00Z', now)).toBe('2h 14m ago')
-    expect(formatRelative('2026-11-27T04:30:00Z', now)).toBe('3d 4h ago')
-    expect(formatRelative('2026-11-30T08:35:00Z', now)).toBe('in 5m')
+    expect(formatRelative('2026-11-30T06:16:00Z', now)).toBe('2 h 14 min ago')
+    expect(formatRelative('2026-11-27T04:30:00Z', now)).toBe('3 d 4 h ago')
+    expect(formatRelative('2026-11-30T08:35:00Z', now)).toBe('in 5 min')
+    expect(formatRelative('2026-11-30T07:44:00Z', now)).toBe('46 min ago')
+    expect(formatRelative('2026-11-30T06:30:00Z', now)).toBe('2 h ago')
     expect(formatRelative(null, now)).toBe('n/a')
   })
 
@@ -222,26 +246,22 @@ describe('time', () => {
   it('formats the age of a price in short, in the same steps', () => {
     const ago = (ms: number) => new Date(now - ms).toISOString()
     const HOUR = 3_600_000
-    expect(formatAgeShort(ago(30 * 60_000), now)).toBe('<1h ago')
-    expect(formatAgeShort(ago(HOUR), now)).toBe('1h ago')
-    expect(formatAgeShort(ago(23.9 * HOUR), now)).toBe('23h ago')
-    expect(formatAgeShort(ago(24 * HOUR), now)).toBe('1d ago')
-    expect(formatAgeShort(ago((13 * 24 + 23) * HOUR), now)).toBe('13d ago')
-    expect(formatAgeShort(ago(14 * 24 * HOUR), now)).toBe('2w ago')
-    expect(formatAgeShort(ago(55 * 24 * HOUR), now)).toBe('7w ago')
-    expect(formatAgeShort(ago(-HOUR), now)).toBe('<1h ago')
+    expect(formatAgeShort(ago(30 * 60_000), now)).toBe('under 1 h ago')
+    expect(formatAgeShort(ago(HOUR), now)).toBe('1 h ago')
+    expect(formatAgeShort(ago(23.9 * HOUR), now)).toBe('23 h ago')
+    expect(formatAgeShort(ago(24 * HOUR), now)).toBe('1 d ago')
+    expect(formatAgeShort(ago((13 * 24 + 23) * HOUR), now)).toBe('13 d ago')
+    expect(formatAgeShort(ago(14 * 24 * HOUR), now)).toBe('2 w ago')
+    expect(formatAgeShort(ago(55 * 24 * HOUR), now)).toBe('7 w ago')
+    expect(formatAgeShort(ago(-HOUR), now)).toBe('under 1 h ago')
     expect(formatAgeShort(null, now)).toBe('n/a')
   })
 
   it('formats UTC instants', () => {
-    expect(formatUtc('2026-11-30T06:15:04Z')).toBe('Nov 30 06:15 UTC')
-    expect(formatUtc('2026-11-30T06:15:04Z', true)).toBe('Nov 30 06:15:04 UTC')
+    expect(formatUtc('2026-11-30T06:15:04Z')).toBe('Nov 30, 06:15 UTC')
     expect(formatUtc('yesterday')).toBe('n/a')
     expect(formatUtcTime('2026-12-08T12:47:42Z')).toBe('12:47 UTC')
-    expect(formatUtcShort('2026-12-08T07:17:42Z')).toBe('Dec 8 07Z')
-  })
-
-  it('escapes HTML for globe tooltips', () => {
-    expect(escapeHtml(`<b>"Côte d'Ivoire" & co</b>`)).toBe('&lt;b&gt;&quot;Côte d&#39;Ivoire&quot; &amp; co&lt;/b&gt;')
+    expect(formatUtcDay('2026-12-08T07:17:42Z')).toBe('Dec 8')
+    expect(formatUtcDay('2026-12-08T23:59:59-05:00')).toBe('Dec 9')
   })
 })

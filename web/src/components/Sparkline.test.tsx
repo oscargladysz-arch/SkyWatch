@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { Sparkline } from './Sparkline'
 
 function draw(values: (number | null)[], { median = 300, current = 280 }: { median?: number | null; current?: number | null } = {}) {
-  render(<Sparkline data={{ start: '2026-12-01', values }} median={median} current={current} color="#34d399" subject="Long weekend in Reykjavik" />)
+  render(<Sparkline data={{ start: '2026-12-01', values }} median={median} current={current} subject="Long weekend in Reykjavik" />)
   const svg = screen.getByRole('img')
   const parts = (name: string) => [...svg.querySelectorAll(`[data-part="${name}"]`)]
   return { svg, parts, count: (name: string) => parts(name).length }
@@ -47,7 +47,7 @@ describe('Sparkline', () => {
     ['no day', null],
     ['only one day', { start: '2026-12-01', values: [null, 280] }],
   ])('says so when %s has a price', (_, data) => {
-    render(<Sparkline data={data} median={null} current={280} color="#34d399" subject="Long weekend in Reykjavik" />)
+    render(<Sparkline data={data} median={null} current={280} subject="Long weekend in Reykjavik" />)
     expect(screen.getByText('No price history yet')).toBeInTheDocument()
     expect(screen.queryByRole('img')).toBeNull()
   })

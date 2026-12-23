@@ -1,13 +1,12 @@
 /**
- * Telemetry & Health (ARCHITECTURE.md §10.9): the newest run, how often prices are checked, one panel per
- * source, the searches and the freshness of the newest run, coverage, the latency trend and the runs.
+ * Health (ARCHITECTURE.md §10.9): how the newest run went, the history of the runs, its searches, one part per source,
+ * the freshness of the prices, coverage, how often prices are checked and every run.
  */
 import { ChevronRight } from 'lucide-react'
-import { type ReactNode, useId, useState } from 'react'
+import { useId, useState } from 'react'
 import type {
   Freshness,
   GlobalStats,
-  HealthStatus,
   LookupStats,
   OutcomeCounts,
   ProviderHealth,
@@ -17,8 +16,8 @@ import type {
   TelemetryDoc,
 } from '../../types/bundles'
 import { LoadError, Loading } from '../../components/DataState'
-import { HealthBadge, ProviderStatusBadge, StaleTag } from '../../components/ui'
-import { NO_DATA_COLOR, WARMING_COLOR } from '../../lib/colors'
+import { Facts, Section, Sheet, Table } from '../../components/sheet'
+import { HealthIcon } from '../../components/ui'
 import type { DataError } from '../../lib/data'
 import {
   NOT_AVAILABLE,
@@ -28,221 +27,133 @@ import {
   formatMinutes,
   formatPct,
   formatRelative,
+  formatSeconds,
   formatUtc,
   plural,
 } from '../../lib/format'
 import { useNow } from '../../lib/hooks'
 import { isStale, nextScrape, nextScrapeSentence, parseCron, scrapeMinutes, staleTitle } from '../../lib/schedule'
 import {
-  HEALTH_COLOR,
+  HEALTH_LABEL,
   OUTCOME_LABELS,
+  PROVIDER_LABEL,
   PROVIDER_SENTENCE,
+  PROVIDER_TONE,
   cx,
   providerName,
+  reasonText,
   stopReasonText,
   whatToExpect,
 } from '../../lib/status'
-import { LatencyChart } from './LatencyChart'
+import { statusLine } from '../../lib/statusLine'
+import { RunHistory } from './RunHistory'
 
-/** Relative times ("2h 14m ago") count from a clock that ticks every 30 seconds. */
+/** Relative times ("2 h 14 min ago") count from a clock that ticks every 30 seconds. */
 const CLOCK_MS = 30_000
 
-const LIVE_COLOR = '#4ADE80'
-const PRICED_COLOR = '#E2E8F0'
-const GATEWAY_COLOR = '#94A3B8'
+// ---------------------------------------------------------------- the newest run
 
-const HEALTH_STATUSES: readonly HealthStatus[] = ['HEALTHY', 'DEGRADED', 'ERROR']
-const OUTCOMES = Object.keys(OUTCOME_LABELS) as Array<keyof OutcomeCounts>
-
-/** Seconds with one decimal unless whole: 289 gives '289 s', 276.8 gives '276.8 s'. */
-function formatSeconds(seconds: number): string {
-  return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} s`
-}
-
-function Panel({ title, aside, children, className }: { title: string; aside?: ReactNode; children: ReactNode; className?: string }) {
-  const id = useId()
-  return (
-    <section aria-labelledby={id} className={cx('min-w-0 rounded-md border border-line bg-panel', className)}>
-      <header className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line px-4 py-2.5">
-        <h2 id={id} className="text-xs font-bold text-ink">
-          {title}
-        </h2>
-        {aside !== undefined && <div className="text-2xs text-ink-3">{aside}</div>}
-      </header>
-      <div className="p-4">{children}</div>
-    </section>
-  )
-}
-
-function Stat({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-2xs text-ink-3">{label}</dt>
-      <dd className="num text-[0.9375rem] text-ink">{children}</dd>
-    </div>
-  )
-}
-
-function Num({ children }: { children: ReactNode }) {
-  return <span className="num text-ink">{children}</span>
-}
-
-// ---------------------------------------------------------------- 1. overview
-
-function Overview({ telemetry }: { telemetry: TelemetryDoc }) {
+function Head({ telemetry, summary }: { telemetry: TelemetryDoc; summary: SummaryBundle }) {
   const nowMs = useNow(CLOCK_MS)
-  const id = useId()
-  const { health, current, schedule } = telemetry
-  const color = HEALTH_COLOR[health.status]
-  return (
-    <section aria-labelledby={id} className="space-y-2 rounded-md border bg-panel px-4 py-3.5" style={{ borderColor: `${color}55` }}>
-      <h2 id={id} className="sr-only">
-        Overview
-      </h2>
-      <div className="flex flex-wrap items-center gap-2">
-        <HealthBadge status={health.status} size="md" />
-        {isStale(schedule, telemetry.mode, nowMs) && <StaleTag cadenceHours={schedule.cadence_hours} />}
-      </div>
-      {health.reasons.length > 0 && (
-        <ul className="list-inside list-disc text-xs text-ink-2">
-          {health.reasons.map((r) => (
-            <li key={r}>{r}</li>
-          ))}
-        </ul>
-      )}
-      <p className="text-xs text-ink-2">
-        {`Newest run: started ${formatUtc(current.started_at)} (${formatRelative(current.started_at, nowMs)}), took ${formatSeconds(current.duration_s)}, mode ${current.mode}`}
-      </p>
-    </section>
-  )
-}
-
-// ---------------------------------------------------------------- 2. how often prices are checked
-
-function SchedulePanel({ telemetry, summary }: { telemetry: TelemetryDoc; summary: SummaryBundle }) {
-  const nowMs = useNow(CLOCK_MS)
-  const { schedule, mode } = telemetry
-  const slot = parseCron(schedule.cron)
+  const { health, current, schedule, mode } = telemetry
+  const { icon, word } = statusLine(summary, telemetry, null, nowMs)
   const next = nextScrapeSentence(nextScrape(schedule, mode, nowMs))
   return (
-    <Panel title="How often prices are checked">
-      <div className="space-y-2 text-xs leading-relaxed text-ink-2">
-        <p>
-          SkyWatch looks for new prices about every {plural(schedule.cadence_hours, 'hour')}.{' '}
-          {slot !== null && slot.everyHours === 1 ? (
-            `GitHub starts the scrape workflow at minute ${slot.minute} of every hour, but it starts only one to five of these 24 hourly runs a day, so the time between scrapes varies.`
-          ) : (
-            <>
-              GitHub starts the scrape workflow on the schedule <span className="num text-ink">{schedule.cron}</span> (UTC), but it does
-              not start every scheduled run, so the time between scrapes varies.
-            </>
-          )}{' '}
-          A scheduled run scrapes only when the newest scrape that counts started at least{' '}
-          {formatMinutes(scrapeMinutes(schedule.cadence_hours, schedule.tolerance_minutes))} ago. Otherwise it ends within seconds and
-          changes nothing. A run you start by hand always scrapes.
-        </p>
-        <p>
-          A scrape counts when its searches were answered, when the source stopped it, or when searching was switched off. A run
-          that got no answer at all does not count, so the next hourly run tries again.
-        </p>
-        {next !== null && <p className="text-ink">{next}</p>}
-        {isStale(schedule, mode, nowMs) && <p className="text-caution">{staleTitle(schedule.cadence_hours)}</p>}
-        <h3 className="pt-2 text-xs font-bold text-ink">What to expect</h3>
-        <ul className="list-disc space-y-1 pl-5">
-          {whatToExpect(summary.stats.trips_total, summary.settings, telemetry.lookups).map(({ lead, text }) => (
-            <li key={lead}>
-              <strong className="font-bold text-ink">{lead}.</strong> {text}
-            </li>
-          ))}
-        </ul>
+    <header className="flex flex-col gap-2 md:gap-1.5">
+      <div className="flex items-center gap-3 md:gap-4">
+        <HealthIcon status={icon} className="size-7 md:size-9" />
+        <h2 className="text-2xl font-bold md:text-4xl">{word}</h2>
       </div>
-    </Panel>
-  )
-}
-
-// ---------------------------------------------------------------- 3. sources
-
-function ProviderPanel({ name, provider }: { name: string; provider: ProviderHealth }) {
-  const nowMs = useNow(CLOCK_MS)
-  const { requests: r, latency_ms: l } = provider
-  return (
-    <Panel title={providerName(name)}>
-      <div className="space-y-1">
-        <ProviderStatusBadge status={provider.status} />
-        <p className="text-xs text-ink-2">{PROVIDER_SENTENCE[provider.status]}</p>
+      <div className="flex max-w-[80ch] flex-col gap-2 md:pl-13">
+        {health.reasons.length > 0 && (
+          <ul className="list-disc pl-5">
+            {health.reasons.map((r) => (
+              <li key={r}>{reasonText(r)}</li>
+            ))}
+          </ul>
+        )}
+        {isStale(schedule, mode, nowMs) && <p>{staleTitle(schedule.cadence_hours)}</p>}
+        <p className="text-ink-2">
+          {`The newest run started ${formatUtc(current.started_at)} (${formatRelative(current.started_at, nowMs)}) and took ${formatSeconds(current.duration_s)}, in ${current.mode} mode.`}
+          {next !== null && ` ${next}`}
+        </p>
       </div>
-      <ul className="mt-3 space-y-1 border-t border-line pt-3 text-xs text-ink-2">
-        <li>
-          Last answer{' '}
-          {provider.last_ok_at ? (
-            <span className="num text-ink" title={formatUtc(provider.last_ok_at)}>
-              {formatRelative(provider.last_ok_at, nowMs)}
-            </span>
-          ) : (
-            <Num>never</Num>
-          )}
-        </li>
-        <li>
-          Last error: <span className="num break-words text-ink">{provider.last_error ?? 'none'}</span>
-        </li>
-        <li>
-          Requests: <Num>{`${formatInt(r.total)} (${formatInt(r.ok)} OK, ${plural(r.errors, 'error')}, ${formatInt(r.http_429)} HTTP 429)`}</Num>
-        </li>
-        <li>
-          Latency{' '}
-          <Num>{l.n > 0 ? `p50 ${formatLatency(l.p50)} · p95 ${formatLatency(l.p95)} · max ${formatLatency(l.max)}` : NOT_AVAILABLE}</Num>
-        </li>
-      </ul>
-    </Panel>
+    </header>
   )
 }
 
-// ---------------------------------------------------------------- 4. searches
+// ---------------------------------------------------------------- searches
 
-function SearchesPanel({ lookups: l }: { lookups: LookupStats }) {
-  const answered = l.found + l.empty
-  return (
-    <Panel title="Searches in the newest run">
-      <dl className="grid grid-cols-3 gap-x-4 gap-y-3 sm:grid-cols-5">
-        {OUTCOMES.map((k) => (
-          <Stat key={k} label={OUTCOME_LABELS[k]}>
-            {formatInt(l[k])}
-          </Stat>
-        ))}
-      </dl>
-      <ul className="mt-4 space-y-1 text-xs text-ink-2">
-        <li>
-          Trips checked <Num>{formatInt(l.trips_checked)}</Num>, with a price <Num>{formatInt(l.trips_priced)}</Num>
-        </li>
-        <li>
-          Extra searches <Num>{formatInt(l.follow_ups)}</Num>
-        </li>
-        <li>
-          Median answer time <Num>{answered > 0 ? formatLatency(l.median_answer_ms) : NOT_AVAILABLE}</Num>
-        </li>
-        <li>
-          Stopped: <span className="text-ink">{stopReasonText(l.stop_reason)}</span>
-        </li>
-        <li>
-          Time used <Num>{formatSeconds(l.loop_seconds)}</Num>
-        </li>
-      </ul>
-    </Panel>
-  )
-}
-
-// ---------------------------------------------------------------- 5. freshness
-
-type SlotCount = 'trips_total' | 'trips_with_price' | 'checked_7d' | 'never_checked' | 'last_try_failed'
-
-/** The count columns of the table per slot, between the slot and "Median age". */
-const SLOT_COUNTS: ReadonlyArray<readonly [SlotCount, string]> = [
-  ['trips_total', 'Trips'],
-  ['trips_with_price', 'With a price'],
-  ['checked_7d', 'Checked in 7 days'],
-  ['never_checked', 'Never checked'],
-  ['last_try_failed', 'Last check failed'],
+/** What came of the searches, with the color of each part of the bar. */
+const OUTCOMES: ReadonlyArray<readonly [Exclude<keyof OutcomeCounts, 'attempted'>, string]> = [
+  ['found', 'bg-typical'],
+  ['empty', 'bg-rest'],
+  ['invalid', 'bg-slow'],
+  ['errors', 'bg-alert'],
 ]
+
+function Searches({ lookups: l }: { lookups: LookupStats }) {
+  const facts = [
+    { name: OUTCOME_LABELS.attempted, value: formatInt(l.attempted) },
+    { name: 'Extra searches', value: formatInt(l.follow_ups) },
+    { name: 'Trips checked', value: l.trips_checked === 0 ? '0' : `${formatInt(l.trips_checked)}, ${formatInt(l.trips_priced)} with a price` },
+    { name: 'Median answer time', value: l.found + l.empty > 0 ? formatLatency(l.median_answer_ms) : NOT_AVAILABLE },
+    { name: 'Stopped', value: stopReasonText(l.stop_reason) },
+    { name: 'Time used', value: formatSeconds(l.loop_seconds) },
+  ]
+  return (
+    <Section title="Searches in the newest run">
+      <div aria-hidden className="flex h-6 gap-0.5 overflow-hidden rounded-xs bg-cloud">
+        {OUTCOMES.map(([key, color]) => l[key] > 0 && <span key={key} className={cx('min-w-1 basis-0', color)} style={{ flexGrow: l[key] }} />)}
+      </div>
+      <ul className="flex flex-wrap gap-x-6 gap-y-1.5">
+        {OUTCOMES.map(([key, color]) => (
+          <li key={key} className="flex items-center gap-2">
+            <span aria-hidden className={cx('size-2.5 rounded-xs', color)} />
+            <span>
+              <b>{formatInt(l[key])}</b> {OUTCOME_LABELS[key]}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <Facts facts={facts} />
+    </Section>
+  )
+}
+
+// ---------------------------------------------------------------- sources
+
+function Source({ name, provider }: { name: string; provider: ProviderHealth }) {
+  const nowMs = useNow(CLOCK_MS)
+  const { status, requests: r, latency_ms: l } = provider
+  const tone = PROVIDER_TONE[status]
+  const answerTime = (ms: number) => (l.n > 0 ? formatLatency(ms) : NOT_AVAILABLE)
+  return (
+    <Section title={providerName(name)}>
+      <p className="flex gap-2">
+        <HealthIcon status={tone === 'NEUTRAL' ? null : tone} className="mt-0.75 size-3.5" />
+        <span>
+          <b>{PROVIDER_LABEL[status]}.</b> {PROVIDER_SENTENCE[status]}
+        </span>
+      </p>
+      <Facts
+        facts={[
+          provider.last_ok_at === null
+            ? { name: 'Last answer', value: 'never' }
+            : { name: 'Last answer', value: formatRelative(provider.last_ok_at, nowMs), title: formatUtc(provider.last_ok_at) },
+          { name: 'Last error', value: provider.last_error ?? 'none' },
+          { name: 'Requests', value: `${formatInt(r.total)}: ${formatInt(r.ok)} OK, ${plural(r.errors, 'error')}` },
+          { name: 'Too many requests (HTTP 429)', value: formatInt(r.http_429) },
+          { name: 'Answer time, typical (p50)', value: answerTime(l.p50) },
+          { name: 'Answer time, slow (p95)', value: answerTime(l.p95) },
+          { name: 'Longest answer', value: answerTime(l.max) },
+        ]}
+      />
+    </Section>
+  )
+}
+
+// ---------------------------------------------------------------- freshness
 
 /** The slots of by_slot: the active slots in calendar order, then any other slot id in key order. */
 function slotRows(freshness: Freshness, slots: readonly SlotInfo[]): Array<{ id: string; label: string }> {
@@ -254,103 +165,68 @@ function slotRows(freshness: Freshness, slots: readonly SlotInfo[]): Array<{ id:
   return [...known, ...other]
 }
 
-function FreshnessPanel({ freshness, slots }: { freshness: Freshness | null; slots: readonly SlotInfo[] }) {
-  if (freshness === null) {
+const FRESHNESS_COLUMNS = [
+  { label: 'Trip' },
+  { label: 'Trips' },
+  { label: 'With a price' },
+  { label: 'Checked in 7 days', wide: true },
+  { label: 'Never checked', wide: true },
+  { label: 'Last check failed', wide: true },
+  { label: 'Median age' },
+]
+
+function FreshnessParts({ freshness: f, slots }: { freshness: Freshness | null; slots: readonly SlotInfo[] }) {
+  if (f === null) {
     return (
-      <Panel title="Freshness">
-        <p className="text-xs text-ink-2">Freshness is not known yet. It appears after the first scrape that saves its prices.</p>
-      </Panel>
+      <Section title="How fresh the prices are">
+        <p>Freshness is not known yet. It appears after the first scrape that saves its prices.</p>
+      </Section>
     )
   }
-  const f = freshness
   return (
-    <Panel title="Freshness" aside="as of the newest run that saved its prices">
-      <ul className="space-y-1 text-xs text-ink-2">
-        <li>
-          Trips with a price <Num>{formatInt(f.trips_with_price)}</Num> of <Num>{formatInt(f.trips_total)}</Num>
-        </li>
-        <li>
-          Checked in the last 24 hours / 3 days / 7 days{' '}
-          <span className="num whitespace-nowrap text-ink">
-            {formatInt(f.checked_1d)} / {formatInt(f.checked_3d)} / {formatInt(f.checked_7d)}
-          </span>
-        </li>
-        <li>
-          Never checked <Num>{formatInt(f.never_checked)}</Num>
-        </li>
-        <li>
-          Last check failed <Num>{formatInt(f.last_try_failed)}</Num>
-        </li>
-        <li>
-          Median age of prices <Num>{formatHours(f.median_age_hours)}</Num>
-        </li>
-      </ul>
-      <div className="mt-4 overflow-x-auto">
-        <table className="w-full min-w-[40rem] border-collapse text-xs">
-          <caption className="sr-only">Freshness per trip slot</caption>
-          <thead className="text-2xs text-ink-3">
-            <tr className="border-b border-line">
-              <th scope="col" className="py-1.5 pr-3 text-left font-normal">
-                Slot
-              </th>
-              {[...SLOT_COUNTS.map(([, label]) => label), 'Median age'].map((h) => (
-                <th key={h} scope="col" className="px-2 py-1.5 text-right font-normal">
-                  {h}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {slotRows(f, slots).map(({ id, label }) => {
-              const c = f.by_slot[id]
-              return (
-                <tr key={id} className="border-b border-line/60">
-                  <th scope="row" className="py-1.5 pr-3 text-left font-normal text-ink">
-                    {label}
-                  </th>
-                  {SLOT_COUNTS.map(([key]) => (
-                    <td key={key} className="num px-2 py-1.5 text-right text-ink-2">
-                      {formatInt(c[key])}
-                    </td>
-                  ))}
-                  <td className="num px-2 py-1.5 text-right whitespace-nowrap text-ink-2">{formatHours(c.median_age_hours)}</td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
-    </Panel>
+    <div className="grid gap-x-16 gap-y-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+      <Section title="How fresh the prices are">
+        <Facts
+          facts={[
+            { name: 'Trips with a price', value: `${formatInt(f.trips_with_price)} of ${formatInt(f.trips_total)}` },
+            { name: 'Checked in the last 24 hours', value: formatInt(f.checked_1d) },
+            { name: 'Checked in the last 3 days', value: formatInt(f.checked_3d) },
+            { name: 'Checked in the last 7 days', value: formatInt(f.checked_7d) },
+            { name: 'Never checked', value: formatInt(f.never_checked) },
+            { name: 'Last check failed', value: formatInt(f.last_try_failed) },
+            { name: 'Median age of prices', value: formatHours(f.median_age_hours) },
+          ]}
+        />
+      </Section>
+      <Section title="Per trip, as of the newest run that saved its prices">
+        <Table
+          caption="Freshness per trip"
+          columns={FRESHNESS_COLUMNS}
+          rows={slotRows(f, slots).map(({ id, label }) => {
+            const c = f.by_slot[id]
+            const counts = [c.trips_total, c.trips_with_price, c.checked_7d, c.never_checked, c.last_try_failed]
+            return { id, cells: [label, ...counts.map((n) => formatInt(n)), formatHours(c.median_age_hours)] }
+          })}
+        />
+      </Section>
+    </div>
   )
 }
 
-// ---------------------------------------------------------------- 6. coverage
+// ---------------------------------------------------------------- coverage
 
-interface Share {
-  label: string
-  value: number
-  color: string
-}
-
-function ShareRows({ title, total, rows }: { title: string; total: number; rows: readonly Share[] }) {
+function Shares({ title, total, rows }: { title: string; total: number; rows: ReadonlyArray<readonly [string, number]> }) {
   return (
     <div>
-      <h3 className="mb-2 text-2xs text-ink-3">
-        {title} (of <span className="num text-ink-2">{formatInt(total)}</span>)
-      </h3>
-      <ul className="space-y-2.5">
-        {rows.map((r) => (
-          <li key={r.label} data-testid="coverage-row" className="grid grid-cols-[minmax(0,15rem)_minmax(3rem,1fr)_3rem] items-center gap-3 text-xs">
-            <span className="flex min-w-0 items-center gap-2">
-              <span aria-hidden className="size-2 shrink-0 rounded-sm" style={{ background: r.color }} />
-              <span className="truncate text-ink" title={r.label}>
-                {r.label}
-              </span>
+      <h4 className="pb-1 font-bold">{`${title}, of ${formatInt(total)}`}</h4>
+      <ul>
+        {rows.map(([label, value]) => (
+          <li key={label} data-testid="coverage-row" className="grid grid-cols-[10.5rem_minmax(0,1fr)_2.5rem] items-center gap-3 py-1.25">
+            <span>{label}</span>
+            <span aria-hidden className="h-3 overflow-hidden rounded-[3px] bg-cloud">
+              <span className="block h-full rounded-[3px] bg-typical" style={{ width: `${(value / Math.max(total, 1)) * 100}%` }} />
             </span>
-            <span aria-hidden className="h-1.5 rounded-full bg-line">
-              <span className="block h-full rounded-full" style={{ width: `${(r.value / Math.max(total, 1)) * 100}%`, background: r.color }} />
-            </span>
-            <span className="num text-right text-ink">{formatInt(r.value)}</span>
+            <b className="text-right">{formatInt(value)}</b>
           </li>
         ))}
       </ul>
@@ -358,188 +234,176 @@ function ShareRows({ title, total, rows }: { title: string; total: number; rows:
   )
 }
 
-/** The counts of the summary, like those of the strip: a run that failed before it scored the trips has none itself. */
-function CoveragePanel({ stats }: { stats: GlobalStats }) {
+/** The counts of the summary, like those of the status line: a run that failed before it scored the trips has none itself. */
+function Coverage({ stats: s }: { stats: GlobalStats }) {
   return (
-    <Panel title="Coverage">
-      <div className="space-y-4">
-        <ShareRows
-          title="Nations"
-          total={stats.nations_total}
-          rows={[
-            { label: 'Deal scores', value: stats.nations_live, color: LIVE_COLOR },
-            { label: 'Warming up', value: stats.nations_warming, color: WARMING_COLOR },
-            { label: 'No price', value: stats.nations_no_data, color: NO_DATA_COLOR },
-            { label: 'Watched through a gateway city', value: stats.nations_gateway, color: GATEWAY_COLOR },
-          ]}
-        />
-        <ShareRows
-          title="Trips"
-          total={stats.trips_total}
-          rows={[
-            { label: 'With a price', value: stats.trips_with_fares, color: PRICED_COLOR },
-            { label: 'With a deal score', value: stats.trips_verified, color: LIVE_COLOR },
-            { label: 'Warming up', value: stats.trips_warming, color: WARMING_COLOR },
-          ]}
-        />
-        <p className="border-t border-line pt-3 text-xs text-ink-2">
-          Deal scores ready for <Num>{formatPct(stats.baseline_maturity_pct)}</Num> of priced trips
-        </p>
-      </div>
-    </Panel>
+    <Section title="Coverage">
+      <Shares
+        title="Nations"
+        total={s.nations_total}
+        rows={[
+          ['Deal scores', s.nations_live],
+          ['Warming up', s.nations_warming],
+          ['No price', s.nations_no_data],
+          ['Through a gateway city', s.nations_gateway],
+        ]}
+      />
+      <Shares
+        title="Trips"
+        total={s.trips_total}
+        rows={[
+          ['With a price', s.trips_with_fares],
+          ['With a deal score', s.trips_verified],
+          ['Warming up', s.trips_warming],
+        ]}
+      />
+      <p className="text-ink-2">Deal scores are ready for {formatPct(s.baseline_maturity_pct)} of the trips with a price.</p>
+    </Section>
   )
 }
 
-// ---------------------------------------------------------------- 7. latency trend
+// ---------------------------------------------------------------- the schedule
 
-/** One cell per run, oldest to newest; the runs table below carries every value as text. */
-function RunRibbon({ runs }: { runs: readonly RunRecord[] }) {
-  const counts = runs.reduce<Record<HealthStatus, number>>(
-    (acc, r) => ({ ...acc, [r.status]: acc[r.status] + 1 }),
-    { HEALTHY: 0, DEGRADED: 0, ERROR: 0 },
-  )
+function HowOften({ schedule }: { schedule: TelemetryDoc['schedule'] }) {
+  const slot = parseCron(schedule.cron)
+  const trigger =
+    slot !== null && slot.everyHours === 1
+      ? `GitHub starts the scrape workflow at minute ${slot.minute} of every hour, but it starts only one to five of these 24 hourly runs a day, so the time between scrapes varies.`
+      : `GitHub starts the scrape workflow on the schedule ${schedule.cron} (UTC), but it does not start every scheduled run, so the time between scrapes varies.`
   return (
-    <div className="mt-4">
-      <p className="mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-ink-3">
-        <span>Run health, oldest to newest:</span>
-        {HEALTH_STATUSES.map((s) => (
-          <span key={s} className="inline-flex items-center gap-1">
-            <HealthBadge status={s} />
-            <span className="num text-ink-2">{counts[s]}</span>
-          </span>
-        ))}
+    <Section title="How often prices are checked">
+      <p>{`SkyWatch looks for new prices about every ${plural(schedule.cadence_hours, 'hour')}. ${trigger}`}</p>
+      <p>
+        {`A scheduled run scrapes only when the newest scrape that counts started at least ${formatMinutes(scrapeMinutes(schedule.cadence_hours, schedule.tolerance_minutes))} ago. Otherwise it ends within seconds and changes nothing. A run you start by hand always scrapes.`}
       </p>
-      <div className="flex h-3 gap-[2px]" aria-hidden>
-        {runs.map((r) => (
-          <span
-            key={r.run_id}
-            title={`${formatUtc(r.started_at)}: ${r.status.toLowerCase()}`}
-            className="min-w-[2px] flex-1 rounded-[1px]"
-            style={{ background: HEALTH_COLOR[r.status], opacity: r.status === 'HEALTHY' ? 0.45 : 1 }}
-          />
-        ))}
-      </div>
+      <p>
+        A scrape counts when its searches were answered, when the source stopped it, or when searching was switched off. A run that
+        got no answer at all does not count, so the next hourly run tries again.
+      </p>
+    </Section>
+  )
+}
+
+// ---------------------------------------------------------------- runs
+
+/** The columns of the runs; `title` says in full what a short head means. */
+const RUN_COLUMNS: ReadonlyArray<{ label: string; title?: string; right?: boolean }> = [
+  { label: 'Started (UTC)' },
+  { label: 'Took', right: true },
+  { label: 'Mode' },
+  { label: 'Health' },
+  { label: 'Source' },
+  { label: 'Searches', title: 'Searches that found a price, of all searches', right: true },
+  { label: 'Checked', title: 'Trips checked', right: true },
+  { label: 'Priced', title: 'Trips checked that have a price', right: true },
+  { label: 'p50 / p95', title: 'Typical and slow answer time', right: true },
+  { label: 'Deals', right: true },
+  { label: 'Alerts', right: true },
+  { label: 'Stop', title: 'Why the searches stopped' },
+]
+
+function TextList({ title, items, none }: { title: string; items: readonly string[]; none: string }) {
+  return (
+    <div className="max-w-[80ch]">
+      <h4 className="text-xs font-bold">{title}</h4>
+      {items.length === 0 ? (
+        <p>{none}</p>
+      ) : (
+        <ul>
+          {items.map((text) => (
+            <li key={text}>{text}</li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }
 
-// ---------------------------------------------------------------- 8. runs
-
-const RUN_COLUMNS = [
-  'Started (UTC)',
-  'Took',
-  'Mode',
-  'Health',
-  'Source',
-  'Searches',
-  'Trips checked',
-  'With a price',
-  'Latency p50 / p95',
-  'Deals',
-  'Alerts',
-  'Stop',
-]
-
 function RunRow({ run }: { run: RunRecord }) {
   const [open, setOpen] = useState(false)
   const detailsId = useId()
-  const cell = 'px-3 py-1.5 whitespace-nowrap text-ink-2'
+  const { lookups: l, latency_ms: t } = run
+  const sources = Object.keys(run.by_provider).sort()
+  const cells = [
+    formatSeconds(run.duration_s),
+    run.mode,
+    <span key="health" className="flex items-center gap-1.5">
+      <HealthIcon status={run.status} className="size-3.5" />
+      {HEALTH_LABEL[run.status]}
+    </span>,
+    sources.map((key) => `${providerName(key)} ${run.by_provider[key].status === 'ok' ? 'OK' : PROVIDER_LABEL[run.by_provider[key].status].toLowerCase()}`).join(', '),
+    `${formatInt(l.found)} of ${formatInt(l.attempted)}`,
+    formatInt(l.trips_checked),
+    formatInt(l.trips_priced),
+    t.n > 0 ? `${formatLatency(t.p50)} / ${formatLatency(t.p95)}` : NOT_AVAILABLE,
+    formatInt(run.deals_found),
+    formatInt(run.alerts_sent),
+    stopReasonText(l.stop_reason),
+  ]
   return (
     <>
-      <tr data-testid="run-row" className="border-b border-line/60 hover:bg-raised">
-        <td className="px-3 py-1.5 whitespace-nowrap">
+      <tr data-testid="run-row" className="h-10 border-b border-line">
+        <th scope="row" className="text-left">
           <button
             type="button"
             aria-expanded={open}
             aria-controls={detailsId}
             title="Show the reasons and notes of this run"
             onClick={() => setOpen((o) => !o)}
-            className="inline-flex items-center gap-1 text-ink hover:text-select"
+            className="flex min-h-10 items-center gap-1.5 font-bold whitespace-nowrap hover:underline"
           >
             <ChevronRight aria-hidden className={cx('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} />
-            {formatUtc(run.started_at)}
+            {formatUtc(run.started_at).replace(' UTC', '')}
           </button>
-        </td>
-        <td className={cx(cell, 'text-right')}>{formatSeconds(run.duration_s)}</td>
-        <td className={cell}>{run.mode}</td>
-        <td className="px-3 py-1.5 font-sans whitespace-nowrap">
-          <HealthBadge status={run.status} />
-        </td>
-        <td className="px-3 py-1.5 font-sans whitespace-nowrap">
-          <span className="inline-flex gap-2">
-            {Object.keys(run.by_provider)
-              .sort()
-              .map((key) => (
-                <span key={key} title={providerName(key)}>
-                  <ProviderStatusBadge status={run.by_provider[key].status} />
-                </span>
-              ))}
-          </span>
-        </td>
-        <td className={cx(cell, 'text-right')}>{`${formatInt(run.lookups.found)} of ${formatInt(run.lookups.attempted)}`}</td>
-        <td className={cx(cell, 'text-right')}>{formatInt(run.lookups.trips_checked)}</td>
-        <td className={cx(cell, 'text-right')}>{formatInt(run.lookups.trips_priced)}</td>
-        <td className={cx(cell, 'text-right')}>
-          {run.latency_ms.n > 0 ? `${formatLatency(run.latency_ms.p50)} / ${formatLatency(run.latency_ms.p95)}` : NOT_AVAILABLE}
-        </td>
-        <td className={cx(cell, 'text-right')}>{formatInt(run.deals_found)}</td>
-        <td className={cx(cell, 'text-right')}>{formatInt(run.alerts_sent)}</td>
-        <td className={cx(cell, 'font-sans')}>{stopReasonText(run.lookups.stop_reason)}</td>
+        </th>
+        {cells.map((cell, i) => (
+          <td key={RUN_COLUMNS[i + 1].label} className={cx('pl-4 whitespace-nowrap', RUN_COLUMNS[i + 1].right && 'text-right')}>
+            {cell}
+          </td>
+        ))}
       </tr>
-      <tr id={detailsId} data-testid={`run-details-${run.run_id}`} hidden={!open} className="border-b border-line/60 bg-obsidian/40">
-        <td colSpan={RUN_COLUMNS.length} className="px-3 py-2 font-sans text-xs text-ink-2">
-          {run.reasons.length > 0 && (
-            <div className="mb-2">
-              <p className="text-2xs font-bold text-ink-3">Reasons</p>
-              <ul className="list-inside list-disc">
-                {run.reasons.map((r) => (
-                  <li key={r}>{r}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-          <p className="text-2xs font-bold text-ink-3">Notes</p>
-          {run.notes.length > 0 ? (
-            <ul className="list-inside list-disc">
-              {run.notes.map((n) => (
-                <li key={n}>{n}</li>
-              ))}
-            </ul>
-          ) : (
-            <p>No notes</p>
-          )}
+      <tr id={detailsId} data-testid={`run-details-${run.run_id}`} hidden={!open} className="border-b border-line bg-cloud">
+        <td colSpan={RUN_COLUMNS.length} className="px-5 py-3">
+          <div className="flex flex-wrap gap-x-12 gap-y-2">
+            {run.reasons.length > 0 && <TextList title="Reasons" items={run.reasons.map(reasonText)} none="" />}
+            <TextList title="Notes" items={run.notes} none="No notes" />
+          </div>
         </td>
       </tr>
     </>
   )
 }
 
-function RunsTable({ runs }: { runs: readonly RunRecord[] }) {
-  const newestFirst = [...runs].reverse()
+function Runs({ runs }: { runs: readonly RunRecord[] }) {
   return (
-    <div className="max-h-[32rem] overflow-auto overscroll-contain">
-      <table className="w-full min-w-[60rem] border-collapse text-xs">
-        <caption className="sr-only">Runs, newest first</caption>
-        <thead className="sticky top-0 z-10 bg-panel text-2xs text-ink-3">
-          <tr className="border-b border-line">
-            {RUN_COLUMNS.map((c) => (
-              <th key={c} scope="col" className="px-3 py-2 text-left font-normal whitespace-nowrap">
-                {c}
-              </th>
+    <Section title="Runs, newest first">
+      <p className="text-ink-2">
+        <span className="xl:hidden">The table scrolls sideways. </span>Select a run to read its reasons and notes.
+      </p>
+      <div className="relative max-h-[36rem] overflow-auto overscroll-x-contain">
+        <table className="w-full min-w-[76rem] border-collapse">
+          <caption className="sr-only">Runs, newest first</caption>
+          <thead className="sticky top-0 z-10 bg-hull text-xs text-ink-2 shadow-[inset_0_-1px_0_var(--color-ink)]">
+            <tr className="h-8">
+              {RUN_COLUMNS.map(({ label, title, right }, i) => (
+                <th key={label} scope="col" title={title} className={cx('font-normal whitespace-nowrap', i > 0 && 'pl-4', right ? 'text-right' : 'text-left')}>
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {[...runs].reverse().map((r) => (
+              <RunRow key={r.run_id} run={r} />
             ))}
-          </tr>
-        </thead>
-        <tbody className="num">
-          {newestFirst.map((r) => (
-            <RunRow key={r.run_id} run={r} />
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </tbody>
+        </table>
+      </div>
+    </Section>
   )
 }
 
-// ---------------------------------------------------------------- view
+// ---------------------------------------------------------------- the page
 
 interface TelemetryViewProps {
   telemetry: TelemetryDoc | null
@@ -550,38 +414,35 @@ interface TelemetryViewProps {
 
 export default function TelemetryView({ telemetry, summary, telemetryError, onRetry }: TelemetryViewProps) {
   if (!telemetry) {
-    if (telemetryError) return <LoadError title="Telemetry isn't available right now." error={telemetryError.message} onRetry={onRetry} />
+    if (telemetryError) return <LoadError title="The health data isn't available right now." error={telemetryError.message} onRetry={onRetry} />
     return <Loading label="Loading telemetry…" />
   }
-  const providers = Object.keys(telemetry.providers).sort()
+  const { runs, lookups, providers, freshness, schedule } = telemetry
   return (
-    <div className="mx-auto w-full max-w-[96rem] space-y-4 p-4" data-testid="telemetry-view">
-      <h1 className="sr-only">Telemetry &amp; Health</h1>
-      <Overview telemetry={telemetry} />
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(20rem,2fr)]">
-        <SchedulePanel telemetry={telemetry} summary={summary} />
-        <div className="space-y-4">
-          {providers.map((key) => (
-            <ProviderPanel key={key} name={key} provider={telemetry.providers[key]} />
-          ))}
+    <Sheet testId="telemetry-view">
+      <Head telemetry={telemetry} summary={summary} />
+      <Section title={runs.length === 1 ? 'The last run' : `The last ${runs.length} runs`}>
+        <RunHistory runs={runs} />
+      </Section>
+      <div className="grid gap-x-16 gap-y-8 lg:grid-cols-2">
+        <Searches lookups={lookups} />
+        <div className="flex min-w-0 flex-col gap-8">
+          {Object.keys(providers)
+            .sort()
+            .map((key) => (
+              <Source key={key} name={key} provider={providers[key]} />
+            ))}
         </div>
       </div>
-      <div className="grid gap-4 xl:grid-cols-2">
-        <SearchesPanel lookups={telemetry.lookups} />
-        <FreshnessPanel freshness={telemetry.freshness} slots={summary.calendar.slots} />
+      <FreshnessParts freshness={freshness} slots={summary.calendar.slots} />
+      <div className="grid gap-x-16 gap-y-8 lg:grid-cols-3">
+        <Coverage stats={summary.stats} />
+        <HowOften schedule={schedule} />
+        <Section title="What to expect">
+          <Facts facts={whatToExpect(summary.stats.trips_total, summary.settings, lookups)} />
+        </Section>
       </div>
-      <div className="grid gap-4 xl:grid-cols-[minmax(20rem,1fr)_minmax(0,2fr)]">
-        <CoveragePanel stats={summary.stats} />
-        <Panel title="Latency trend">
-          <LatencyChart runs={telemetry.runs} />
-          <RunRibbon runs={telemetry.runs} />
-        </Panel>
-      </div>
-      <Panel title="Runs" aside={`${plural(telemetry.runs.length, 'run')}, newest first`}>
-        <div className="-m-4">
-          <RunsTable runs={telemetry.runs} />
-        </div>
-      </Panel>
-    </div>
+      <Runs runs={runs} />
+    </Sheet>
   )
 }

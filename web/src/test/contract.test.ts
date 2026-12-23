@@ -641,7 +641,7 @@ describe('cases of the sample data', () => {
 // ---------------------------------------------------------------- the globe
 describe('globe shapes', () => {
   it('every nation of the summary has an ISO_NUMERIC entry', async () => {
-    const { ISO_NUMERIC } = await import('../features/globe/geo')
+    const { ISO_NUMERIC } = await import('../features/map/world')
     expect(loadSummary().nations.map((n) => n.iso2).filter((iso2) => !(iso2 in ISO_NUMERIC))).toEqual([])
   })
 })

@@ -99,16 +99,17 @@ for about a fifth of all trips.
 
 It is at `https://<owner>.github.io/<repo>/`, loads new data every 10 minutes and has three views:
 
-- **Deal globe:** arcs to the cities with a price, the five best deals, and a directory of all nations
-  with search, filters and sorting.
-- **What SkyWatch looks for:** the source, the trip rules, the calendar and how deal scores work.
-- **Telemetry & Health:** the health of the newest run with its reasons, its searches and why it stopped,
+- **Deal map:** a map around your home airports with a ring for the reach of each trip type, a route to
+  every city with a price and the five best deals, and a list of all nations with search, filters and
+  sorting. A switch shows the same trips on a globe.
+- **What SkyWatch looks for:** your calendar, the trip rules, the source and how deal scores work.
+- **Health:** the health of the newest run with its reasons, its searches and why it stopped,
   the age of the prices, and the last 60 runs.
 
-A nation opens a page with one row per trip: the price, the dates, both flights with times, stops and
+A nation opens beside the map with its trips: the price, the dates, both flights with times, stops and
 airlines, the bags, the time of the check, the usual price, other dates and the links. A trip without a
-price says why. A strip above every view shows the health, the last and the next scrape; STALE appears in
-it when no scrape that counts has started for 18 hours. Demo and mock data carry a banner.
+price says why. A line below the header sums up the health, the last and the next scrape; it says "Stale"
+when no scrape that counts has started for 18 hours. Demo and mock data carry a banner.
 
 ## Deal scores and alerts
 
@@ -116,7 +117,7 @@ Each day a scrape finds a price for a trip, the lowest one of that day joins the
 back 180 days. The usual price is the median of the earlier days. The deal score compares the current price
 with it: 40% below usual or more scores 100, the usual price 50, and 40% above usual or more 0. The tiers
 are Steal (30% or more below usual), Great deal (15%), Good deal (5%), Typical, Above average (5% or more
-above) and Overpriced (20%). Until a trip has prices from 7 earlier days it shows "Warming up". The globe
+above) and Overpriced (20%). Until a trip has prices from 7 earlier days it shows "Warming up". The map
 can color all trips with a price by a preview score instead, which compares the price per kilometre with
 similar trips.
 

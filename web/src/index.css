@@ -1,241 +1,286 @@
 @import 'tailwindcss';
 
 /*
- * SkyWatch tokens. Data colors come from
- * ARCHITECTURE.md §7.4 and are only ever used for deal quality / warming / no-data.
- * Magenta is the selection color, after the cockpit navigation-display convention
- * of drawing the active route in magenta.
+ * SkyWatch tokens (ARCHITECTURE.md §10.1). The page is light and quiet: the three water blues are the reach of the trip
+ * types, magenta marks what is selected (as cockpit navigation displays draw the active route), and the deal colors of
+ * §7.4 are kept for prices.
  */
 @theme {
   --font-sans: 'B612', ui-sans-serif, system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
 
-  --color-obsidian: #060a12;
-  --color-panel: #0d1422;
-  --color-raised: #111b2d;
-  --color-line: #1e293b;
-  --color-line-strong: #2b3953;
-  --color-ink: #e2e8f0;
-  --color-ink-2: #94a3b8;
-  --color-ink-3: #7a8aa3;
-  --color-select: #e879f9;
-  --color-warm: #22d3ee;
-  --color-nodata: #475569;
-  --color-ok: #4ade80;
-  --color-caution: #fbbf24;
-  --color-alert: #ef4444;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.25rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.5rem;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 1.875rem;
+  --text-4xl: 2.125rem;
+  --text-4xl--line-height: 2.5rem;
 
-  --text-2xs: 0.6875rem;
-  --text-2xs--line-height: 1rem;
+  /* page, panels, quiet panels, notices, lines */
+  --color-cloud: #e6edf1;
+  --color-hull: #ffffff;
+  --color-foam: #d5e4ec;
+  --color-notice: #fbe9c6;
+  --color-line: #c2cfd7;
+  --color-ink: #0a1e2c;
+  --color-ink-2: #48606f;
+  /* reach: up to 6 h, up to 10 h, up to 24 h */
+  --color-near: #3b7592;
+  --color-mid: #235672;
+  --color-far: #133c56;
+  /* selected and focused, on the page and on the map */
+  --color-route: #a3157f;
+  --color-route-map: #ffb0ea;
+  --color-warm: #0b7f96;
+  --color-ok: #147a45;
+  --color-caution: #8a5700;
+  --color-alert: #b3261e;
+  /* charts: the usual request, the slow one, the rest */
+  --color-typical: #1f6e9c;
+  --color-slow: #9a5b00;
+  --color-rest: #a9bcc8;
 }
 
 @layer base {
   :root {
-    color-scheme: dark;
+    color-scheme: light;
   }
 
   html,
   body {
-    background: var(--color-obsidian);
+    background: var(--color-cloud);
     color: var(--color-ink);
     font-family: var(--font-sans);
-    /* Data text must never render code ligatures (JetBrains Mono ships them via calt). */
-    font-variant-ligatures: none;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
   }
 
   body {
     min-height: 100dvh;
-    font-size: 0.8125rem;
-    line-height: 1.45;
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+  }
+
+  button:not(:disabled),
+  select,
+  label:has(> input:not(:disabled)) {
+    cursor: pointer;
   }
 
   ::selection {
-    background: color-mix(in srgb, var(--color-select) 35%, transparent);
+    background: color-mix(in srgb, var(--color-route) 25%, transparent);
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-select);
+    outline: 3px solid var(--color-route);
     outline-offset: 2px;
-    border-radius: 3px;
+    border-radius: 6px;
   }
 
-  input[type='range'] {
-    accent-color: var(--color-select);
-  }
-
-  /* Quiet, instrument-like scrollbars. */
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--color-line-strong) transparent;
+    scrollbar-color: var(--color-rest) transparent;
   }
 }
 
 @layer components {
-  /* Glass panel: translucent over the globe, solid enough over the page plane. */
-  .glass {
-    background: color-mix(in srgb, var(--color-panel) 82%, transparent);
-    /* The build adds the -webkit- form for older Safari. Written by hand after this line, that form
-       replaces it in the build, and the text behind a panel shows through without any blur. */
-    backdrop-filter: blur(14px) saturate(1.15);
+  .btn {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.25rem;
+    padding: 0 0.875rem;
+    border: 1px solid var(--color-ink);
+    border-radius: 6px;
+    background: var(--color-hull);
+    color: var(--color-ink);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    white-space: nowrap;
+  }
+  .btn:hover {
+    background: var(--color-foam);
+  }
+  .btn-sm {
+    min-height: 2rem;
+    padding: 0 0.75rem;
+  }
+  .btn-primary {
+    background: var(--color-ink);
+    color: #fff;
+    font-weight: 700;
+  }
+  .btn-primary:hover {
+    background: var(--color-far);
+  }
+
+  .field {
+    min-height: 2.25rem;
     border: 1px solid var(--color-line);
+    border-radius: 6px;
+    background: var(--color-hull);
+    color: var(--color-ink);
+  }
+  .field:hover {
+    border-color: var(--color-ink-2);
   }
 
-  .num {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-    font-variant-ligatures: none;
-    letter-spacing: -0.01em;
+  .link {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .link:hover {
+    text-decoration-thickness: 2px;
   }
 
-  /* Rows offscreen in long lists skip layout and paint (nation directory). */
+  /* A radio button that shows as a part of its group; the input itself is hidden, so the part shows the focus. */
+  .choice:has(input:focus-visible) {
+    outline: 3px solid var(--color-route);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+
+  /* The deal filter: the track is ink up to the thumb (--fill). */
+  .slider {
+    appearance: none;
+    display: block;
+    width: 100%;
+    height: 1.5rem;
+    background: transparent;
+    cursor: pointer;
+  }
+  .slider::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(to right, var(--color-ink) var(--fill), var(--color-line) var(--fill));
+  }
+  .slider::-moz-range-track {
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(to right, var(--color-ink) var(--fill), var(--color-line) var(--fill));
+  }
+  .slider::-webkit-slider-thumb {
+    appearance: none;
+    width: 18px;
+    height: 18px;
+    margin-top: -7px;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    background: var(--color-ink);
+  }
+  .slider::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    background: var(--color-ink);
+  }
+
+  /* Rows offscreen in the nation list skip layout and paint. */
   .cv-auto {
     content-visibility: auto;
     contain-intrinsic-size: auto 3.75rem;
   }
 
-  /* Nation drill-down: the trip rows respond to the panel width, not the viewport. */
-  .nation-container {
-    container: nation / inline-size;
-  }
-
   /*
-   * One trip of a city. Its parts stand below each other in the order of the markup. The spacing comes from the
-   * margins of the parts, not from a row gap, because the rows of absent parts collapse to nothing.
+   * The map and its notes. The map is the largest square that fits. From 1024 px on the page has a fixed height and
+   * the notes stand below the map, or beside it from 1280 px while no nation is open.
    */
-  .trip-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
+  .map-area {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
   }
-  .trip-price,
-  .trip-reason,
-  .trip-flights,
-  .trip-bags {
-    margin-top: 0.375rem;
+  .map-frame {
+    position: relative;
+    flex: none;
+    width: min(100%, 42.25rem);
+    aspect-ratio: 1;
+    margin-inline: auto;
   }
-  .trip-dates,
-  .trip-age {
-    margin-top: 0.125rem;
+  .map-notes {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    padding: 2px;
   }
-  .trip-links,
-  .trip-history,
-  .trip-other {
-    margin-top: 0.5rem;
-  }
-
-  /* A wide panel moves the links beside the label and the history beside the price lines. */
-  @container nation (min-width: 34rem) {
-    .trip-row {
-      grid-template-columns: minmax(0, 1fr) 13rem;
-      /* The empty row takes whatever height the history needs beyond the lines beside it. */
-      grid-template-rows: repeat(4, auto) 1fr;
-      grid-template-areas:
-        'label links'
-        'price history'
-        'dates history'
-        'reason history'
-        '. history'
-        'flights flights'
-        'bags bags'
-        'age age'
-        'other other';
-      column-gap: 1rem;
-    }
-    .trip-label {
-      grid-area: label;
-      align-self: center;
-    }
-    .trip-links {
-      grid-area: links;
-      align-self: center;
-      margin-top: 0;
-    }
-    .trip-price {
-      grid-area: price;
-    }
-    .trip-dates {
-      grid-area: dates;
-    }
-    .trip-reason {
-      grid-area: reason;
-    }
-    .trip-history {
-      grid-area: history;
-      margin-top: 0.375rem;
-    }
-    .trip-flights {
-      grid-area: flights;
-    }
-    .trip-bags {
-      grid-area: bags;
-    }
-    .trip-age {
-      grid-area: age;
-    }
-    .trip-other {
-      grid-area: other;
-    }
-    /* A trip without a price or history uses the whole width for its reason. */
-    .trip-row:not(:has(> .trip-history)) > .trip-reason {
-      grid-column: 1 / -1;
+  @media (width < 40rem) {
+    .note-view {
+      order: -1;
     }
   }
-}
-
-/* react-globe.gl tooltip (float-tooltip), restyled as a glass readout. */
-.float-tooltip-kap {
-  background: color-mix(in srgb, var(--color-panel) 92%, transparent) !important;
-  border: 1px solid var(--color-line-strong);
-  border-radius: 6px !important;
-  padding: 0.5rem 0.625rem !important;
-  font: 0.75rem/1.4 var(--font-sans) !important;
-  color: var(--color-ink) !important;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
-  max-width: 18rem !important;
-  z-index: 30;
-}
-
-.float-tooltip-kap .tt-row {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-}
-.float-tooltip-kap .tt-trip {
-  font-family: var(--font-mono);
-  font-weight: 700;
-  color: var(--color-ink);
-}
-.float-tooltip-kap .tt-sub {
-  color: var(--color-ink-2);
-}
-.float-tooltip-kap .tt-price {
-  font-family: var(--font-mono);
-  font-size: 1rem;
-  font-weight: 700;
-}
-.float-tooltip-kap .tt-key {
-  display: inline-block;
-  width: 0.75rem;
-  height: 2px;
-  border-radius: 1px;
-}
-.float-tooltip-kap .tt-mono {
-  font-family: var(--font-mono);
-}
-
-@keyframes beacon-pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent);
+  @media (width >= 40rem) {
+    .map-notes {
+      display: grid;
+      grid-template: 'deals key' auto 'deals filter' auto 'deals view' auto 'deals count' 1fr / 1fr 1fr;
+      gap: 1.25rem 1.75rem;
+    }
+    [data-nation-open] > .map-notes {
+      grid-template: 'key filter' auto 'key view' 1fr / minmax(0, 5fr) minmax(0, 4fr);
+      gap: 0.625rem 1.75rem;
+    }
+    .note-deals {
+      grid-area: deals;
+    }
+    .note-key {
+      grid-area: key;
+    }
+    .note-filter {
+      grid-area: filter;
+    }
+    .note-view {
+      grid-area: view;
+    }
+    .note-count {
+      grid-area: count;
+    }
   }
-  50% {
-    box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 0%, transparent);
+  @media (width >= 64rem) {
+    .map-area {
+      flex: 1;
+      container-type: size;
+      overflow-y: auto;
+    }
+    .map-frame {
+      width: min(100%, 100cqh - 8.25rem);
+    }
   }
-}
-
-.beacon-live {
-  animation: beacon-pulse 2.4s ease-in-out infinite;
+  @media (width >= 80rem) {
+    .map-area:not([data-nation-open]) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 19.25rem;
+      gap: 1.75rem;
+      overflow: visible;
+    }
+    .map-area:not([data-nation-open]) > .map-frame {
+      width: min(100%, 100cqh);
+    }
+    .map-area:not([data-nation-open]) > .map-notes {
+      display: flex;
+      max-height: 100cqh;
+      overflow-y: auto;
+    }
+    /* On a low screen the best deals make room for the key and the switches; the map and the list still show them. */
+    @container (height < 40.5rem) {
+      .note-deals li:nth-child(n + 5) {
+        display: none;
+      }
+    }
+    @container (height < 36.75rem) {
+      .note-deals li:nth-child(n + 4) {
+        display: none;
+      }
+    }
+    @container (height < 33rem) {
+      .note-deals li:nth-child(n + 3) {
+        display: none;
+      }
+    }
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -249,14 +294,11 @@
   }
 }
 
+/* The browser draws no background colors in this mode, so the state of a control needs a system color. */
 @media (forced-colors: active) {
-  .glass {
-    border: 1px solid CanvasText;
+  .choice:has(input:checked) {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
   }
-}
-
-/* Native radio inputs are visually hidden; their pill shows keyboard focus. */
-.radio-pill:has(input:focus-visible) {
-  outline: 2px solid var(--color-select);
-  outline-offset: 2px;
 }

@@ -57,19 +57,19 @@ export function isStale(
   return Number.isNaN(t) || nowMs - t > 3 * schedule.cadence_hours * 3_600_000
 }
 
-/** The Next scrape cell of the strip: 'due from 12:47 UTC', 'due now', 'none (demo data)' or 'none (mock data)'. */
-export function nextScrapeShort(next: NextScrape, mode: Mode): string {
+/** The next scrape inside a sentence: 'due from 12:47 UTC' or 'due now'; null outside live mode. */
+export function nextScrapeWords(next: NextScrape): string | null {
   switch (next.kind) {
     case 'due-from':
       return `due from ${formatUtcTime(next.at)}`
     case 'due-now':
       return 'due now'
     case 'none':
-      return `none (${mode} data)`
+      return null
   }
 }
 
-/** The full next-scrape sentence: the title of the strip cell and a line of the Telemetry & Health view; null outside live mode. */
+/** The full next-scrape sentence of the Health page; null outside live mode. */
 export function nextScrapeSentence(next: NextScrape): string | null {
   switch (next.kind) {
     case 'due-from':
@@ -81,7 +81,7 @@ export function nextScrapeSentence(next: NextScrape): string | null {
   }
 }
 
-/** The title of the STALE tag and the STALE sentence of the Telemetry & Health view. */
+/** What a stale status means, on the status line and on the Health page. */
 export function staleTitle(cadenceHours: number): string {
   return `No scrape that counts has started in the last ${plural(3 * cadenceHours, 'hour')}. Prices may be older than usual.`
 }

@@ -592,7 +592,7 @@ A positive `drop_pct` means cheaper than usual. With `scoring.clamp_pct` 40 the 
 
 The first three are the **deal tiers**. A trip does not get its tier color but the color of its deal score on a gradient: linear in sRGB between the stops, each channel rounded half-up, `#RRGGBB` in capitals. The stops are fixed: the middles of the tiers with a `clamp_pct` of 40. Another value shifts the colors against the tiers.
 
-`skywatch/colors.py` and `web/src/lib/colors.ts` must give the same colors. Golden values for the tests of both: 20 → `#F35F41`, 25 → `#F6713F`, 40 → `#FBA233`, 43.75 → `#FBAD2E`, 56.25 → `#CFD32D`, 68.75 → `#7FE353`, 70 → `#78E259`, 87.5 → `#1EE37A`. Without a deal score the dashboard uses `#22D3EE` (warming up) and `#475569` (no price).
+`skywatch/colors.py` and `web/src/lib/colors.ts` must give the same colors. Golden values for the tests of both: 20 → `#F35F41`, 25 → `#F6713F`, 40 → `#FBA233`, 43.75 → `#FBAD2E`, 56.25 → `#CFD32D`, 68.75 → `#7FE353`, 70 → `#78E259`, 87.5 → `#1EE37A`. Without a deal score the dashboard uses `#22D3EE` (warming up); a trip without a price has no color (§10.5).
 
 **Example 1, a deal.** `REK:long_weekend` has seven earlier samples: 461, 468, 452, 471, 449, 455 and 458. This run finds it for $338.
 
@@ -1166,18 +1166,26 @@ A larger file is still written; the log warns.
 
 `web/` is a static site built with Vite, React and Tailwind CSS.
 - It runs under any address without a server of its own, because files and data have relative addresses and the views are hash routes. Fonts and country shapes are part of the site, so it asks no other host.
-- The globe (three.js) and the telemetry view (charts) load only when needed. `web/vite.config.ts` puts stubs in the place of `h3-js` and the WebGPU parts of three.js, which the globe library imports but SkyWatch never uses.
-- Colors, fonts and sizes are tokens in `web/src/index.css`. Deal colors come from §7.4; cyan means warming up, slate no price, magenta selected. Codes, prices and times have a monospace font.
+- The globe (three.js) and the Health view load only when needed. `web/vite.config.ts` puts stubs in the place of `h3-js` and the WebGPU parts of three.js, which the globe library imports but SkyWatch never uses.
+- Colors, type sizes and controls are in `web/src/index.css`. There is one typeface, B612, and one light theme. Three blues stand for the reach of the three trip types on the trip type bar, both maps and the rules page. Magenta marks what is selected and the focus. Deal colors come from §7.4 and always carry ink text, cyan means warming up, a ring no price.
+- `web/src/test/styles.test.ts` checks the contrast of these colors.
 - Texts live in the components. Their numbers and trip labels come from the bundles, so they follow a change of the settings.
 - Demo and mock data always show a banner that cannot be closed.
 
 | Address | View |
 |---|---|
-| `#nation/{ISO2}` | globe, directory and the panel of a nation; alerts link here (§7.2) |
+| `#nation/{ISO2}` | deal map with the panel of a nation; alerts link here (§7.2) |
 | `#nation/{ISO2}/{CITY}` | the same with a city in focus |
 | `#looks-for` | What SkyWatch looks for |
-| `#telemetry` | Telemetry & Health |
-| anything else | globe and directory |
+| `#telemetry` | Health |
+| anything else | deal map |
+
+| Width | Deal map |
+|---|---|
+| 1280 px and more | nation list, map and notes side by side; an open nation takes the place of the notes, which then stand below the map |
+| 1024 to 1279 px | nation list beside the map, notes below the map; a nation lies over them |
+| below 1024 px | one column that scrolls: map, notes, nation list |
+| below 640 px | a nation covers the page |
 
 ### 10.1 Data loading and page states
 
@@ -1188,11 +1196,11 @@ A larger file is still written; the log warns.
 | `summary.json` is missing (HTTP 404) | "No data yet"; the first scrape writes it |
 | it has another `schema_version` | "Data is being upgraded"; nothing of the file is drawn |
 | it fails in another way | the error and "Try again" |
-| a later refresh fails | the old data stays and the header says so; for another `schema_version` it asks for a reload |
-| `telemetry.json` fails and none was loaded before | the rest works; the strip and Telemetry & Health say that telemetry is missing |
+| a later refresh fails | the old data stays and a notice below the header says so; for another `schema_version` it asks for a reload |
+| `telemetry.json` fails and none was loaded before | the rest works; the status line and Health say that the health data is missing |
 | a nation file is missing or fails | the panel keeps its head and shows the state in place of the cities |
 | the address names an unknown nation | "Unknown nation code" |
-| Telemetry & Health or What SkyWatch looks for fails to load or to draw | "Could not load …" with the name of the view and a button that loads the page again; the other views work |
+| Health or What SkyWatch looks for fails to load or to draw | "Could not load …" with the name of the view and a button that loads the page again; the other views work |
 
 ### 10.2 Words and formats
 
@@ -1201,87 +1209,87 @@ A larger file is still written; the log warns.
 | Value | Format |
 |---|---|
 | Price of a trip | `$460`, `from JFK, cheapest of your six home airports` |
-| Dates of a trip | `Thu Jun 3 → Sun Jun 6 · 4 days`, the year in the title |
-| Flight | `Thu Jun 3, JFK 11:10 PM → KEF 8:55 AM +1`; `+1`, `+2` or `−1` is the difference of the two local dates |
-| Stops of a flight | `nonstop`, `1 stop (DUB)`, `2 stops (LAX, NAN)` |
+| Dates of a trip | `Thu Jun 3 to Sun Jun 6, 4 days`, the year in the title; `Jun 3 to 6` where space is short |
+| Flight | `11:10 PM JFK` and `KEF 8:55 AM +1` at the ends of a line; `+1`, `+2` or `−1` is the difference of the two local dates |
+| Below a flight | `Out Thu Jun 3, 5 h 45 min, 1 stop (DUB), Icelandair` |
 | Stops of both directions | `nonstop`, `up to 1 stop`: the bundle holds the larger number |
 | Bags | `Personal item and cabin bag included`, `No bags included`; no line when the source does not say |
-| Price against usual | `−26% vs usual`, `+12% vs usual`; the title has one decimal and the usual price |
-| Warming up | `Warming up 2/7 days`: earlier days with a price, of the days a deal score needs |
-| Age of a price | `within the last hour`, `5 hours ago`, `3 days ago`, weeks from 14 days on; always rounded down |
-| Time of a run | `Dec 8 07:17 UTC`, `2h 14m ago` |
+| Price against usual | `26% below usual`, `12% above usual`, in lists `26% below`; the title has one decimal and the usual price |
+| Warming up | `2 of 7 days`: earlier days with a price, of the days a deal score needs |
+| Age of a price | `within the last hour`, `5 hours ago`, `3 days ago`, weeks from 14 days on; `5 h ago` in lists; always rounded down |
+| Time of a run | `Dec 8, 07:17 UTC`, `2 h 14 min ago` |
 
 ### 10.3 Header
 
-It shows the number of home airports, nations and trips, the three views, the time of the export and a button that refreshes now. Header and strip stay in place while the page scrolls. Below 768 px they would cover half the screen, so there they scroll with it.
+It shows the number of home airports, nations and trips, the three views, the time of the export and a button that refreshes now. Header and status line stay in place while the page scrolls. Below 768 px they would cover much of the screen, so there they scroll with it.
 
-### 10.4 Status strip
+### 10.4 Status line
 
-It is on every view and opens Telemetry & Health.
+One line below the header, in sentences. It is on the deal map and on What SkyWatch looks for, and all of it is a link to Health, which opens with the same words.
 
-| Cell | Value | Below it |
+| Part | First sentence | Second sentence |
 |---|---|---|
-| Health | status of the newest run (§15) and the tag `STALE` | the first reason |
-| Last scrape | `2h 14m ago` | its UTC time |
-| Next scrape | `due from 12:47 UTC` or `due now` | at GitHub's next hourly trigger |
-| Searches | `118 of 130 found a price` | trips checked, and why the run stopped |
-| Trips priced | `115 of 363` | how many of these prices were checked in the last 24 hours, by the clock of the page |
-| Deal scores | trips with one | their share of the priced trips |
-| Source | `Kiwi.com` | its status (§5.6) |
+| Health, with the icon of its status (§15) | when the last scrape was | the first reason, or else when the next scrape is due |
+| Searches | how many found a price, and the source | trips checked, and why the run stopped |
+| Prices | trips with a price, and how many of these prices were checked in the last 24 hours, by the clock of the page | trips with a deal score, and their share of the priced trips |
 
-`STALE` means that no scrape that counts (§11.1) has started within three times `cadence_hours`. The tag and the next scrape exist only for live data, because the gate counts no demo or mock run. Without telemetry only the cells of the summary remain, and the first cell says so.
+"Stale" means that no scrape that counts (§11.1) has started within three times `cadence_hours`; the second sentence then says so. This word and the next scrape exist only for live data, because the gate counts no demo or mock run. Without telemetry only the prices remain, and the first part says so. Below 1024 px the line keeps health and prices in short form.
 
-### 10.5 Globe
+### 10.5 Deal map
 
-- Every arc starts at the one home point. A city has one arc: its best trip, or its best trip of the chosen type, by the rule of §7.6.
-- The deal filter keeps the trips with a deal score that are at least that far below their usual price. It is not stored, because a kept value could open the page on an empty globe. Trip type, color mode and rotation are stored in the browser.
+The **range map** (`web/src/features/map/RangeMap.tsx`) is an SVG in Lambert's azimuthal equal-area projection around the home point: every city is in its true direction from home, and its place on the disc follows its distance. A ring per trip type shows how far its travel-time limit (§5.1) reaches. The **globe** draws the same trips, colors and rings in three dimensions. A switch changes between them, and the browser keeps the choice.
+
+- Every route starts at the one home point. A city has one route: its best trip, or its best trip of the chosen type, by the rule of §7.6.
+- The trip type bar above list and map chooses for both. It gives each type its limit and the number of cities close enough, in the color of its ring.
+- The deal filter keeps the trips with a deal score that are at least that far below their usual price. It is not stored, because a kept value could open the page on an empty map. Trip type, view, color mode and rotation are stored in the browser.
 - Colors show the deal score, with cyan for trips that warm up, or the preview score, which every trip with a price has.
-- Every city is a point in the color of its trip, whatever the deal filter hides, and slate without a price. A city too far for the chosen trip type is small and hollow.
-- A tooltip gives city, trip, price, dates and verdict, then the age, the home airport and the stops. A click opens the nation with that city in focus.
-- "Best deals" lists the five drawn trips with the highest deal scores. The score ends at 100, so ties go to the larger drop, then to the lower price. An empty list says why. The box scrolls, so it never covers the deal filter.
-- Without WebGL, or when the globe fails or loses the graphics card, a short text and the best deals take its place; nothing else needs the globe. After a failure a button loads the page again. When the system asks for reduced motion, nothing rotates, flies or pulses.
+- Every city is a dot in the color of its trip, whatever the deal filter hides, and a ring without a price. A city too far for the chosen trip type is a smaller, fainter ring.
+- A tooltip gives city, trip, price, dates and verdict, then the age, the home airport and the stops. A click opens the nation with that city in focus. On the range map the pointer picks the nearest dot or route, so nothing has to be hit exactly.
+- "Best deals" lists the five drawn trips with the highest deal scores, fewer on a low screen. The score ends at 100, so ties go to the larger drop, then to the lower price. An empty list says why. On the map these routes are thicker and their cities have names, as far as the names have room.
+- An open nation is outlined, its route is magenta and the others fade. The globe also flies there and stops turning.
+- Without WebGL, or when the globe fails or loses the graphics card, a short text with a button for the range map takes its place. After a failure a second button loads the page again. When the system asks for reduced motion, nothing rotates, flies or pulses.
+- Screen readers get one sentence for the drawing. The nation list holds the same trips and is the way in for the keyboard.
 
-### 10.6 Directory
+### 10.6 Nation list
 
-One row per nation, with a search, filters for region, trip type and status, and a sort order.
+One row per nation, with a search, filters for region and status, a sort order, and the trip type of the bar.
 - The search covers names, codes, regions and cities and ignores accents and punctuation.
-- A row shows one trip: the best trip of the nation, or its best trip of the chosen type, by the rule of §7.6 for a city, so directory and globe agree. With a type only nations with a city close enough for it are listed.
+- A row shows one trip: the best trip of the nation, or its best trip of the chosen type, by the rule of §7.6 for a city, so list and map agree. With a type only nations with a city close enough for it are listed.
 - The status filter goes by that trip: "Deals only" lists the nations whose best trip is a deal, "Warming up" those with a price but without a deal score. Sorted by best deal, rows without a deal score come last. Sorted by price, a row shows the cheapest trip instead, except under "Deals only", which keeps the deals.
-- A trip type without an active slot cannot be chosen. When its last slot closes, the choice counts as all types, here and on the globe.
+- A trip type without an active slot cannot be chosen. When its last slot closes, the choice counts as all types, here and on the map.
 - Gateway and restricted nations carry a mark with their note.
-- The list is one stop for the Tab key. Arrow keys, Page Up, Page Down, Home and End move in it, and `/` jumps to the search.
+- The list is one stop for the Tab key. Arrow keys, Page Up, Page Down, Home and End move in it, and `/` jumps to the search. The row of a nation opened from the map or a link scrolls into view.
 
 ### 10.7 Nation detail
 
-The panel stands beside the globe from 1280 px on and lies over it below that. Below 640 px it covers the page, which then takes no focus and no clicks. Escape closes it, and the focus returns to the row of the nation.
+Below 640 px the panel covers the page, which then takes no focus and no clicks. Escape closes it, and the focus returns to the row of the nation.
 
-The head holds the notes of the nation and the cheapest price of each trip type with an active slot, or `no price`, or that it is too far. A card per city names its airports, its distance and the trip types it is looked for. Whether a city is too far is an estimate from the distance (§5.1), and the texts say so.
+The head holds the notes of the nation and the cheapest price of each trip type with an active slot, or `No price`, or that it is too far. A part per city names its airports, its distance and the trip types it is looked for. Whether a city is too far is an estimate from the distance (§5.1), and the texts say so.
 
-A trip row holds, from top to bottom:
-1. the label, a mark for the best trip of the city, and a pill with the verdict;
-2. the price with the home airport the trip starts from, then the dates;
-3. the flights, two lines per direction. The first, with day, airports and local times, never breaks and fits a phone 375 px wide; the second has travel time, stops and airlines. Each direction shows the day of its own take-off, because a flight home can take off the day before you are back;
-4. the bags in the price;
-5. the age of the price, a tag for demo and mock prices, and `Self-transfer possible` for the cities of `kiwi.self_transfer`;
-6. the links `Kiwi.com` (the booking page, when there is one) and `Google Flights` (the same dates, to compare). The second carries neither the first hour nor the travel-time limits, so its title warns of flights that SkyWatch leaves out;
-7. the usual price and, from the second day with a price on, the sparkline. A trip is not checked every day, so every day with a price is a dot; a solid line joins neighboring days, a fainter one crosses the gaps;
-8. up to four other dates with price, home airport, stops and booking link. They show no age, because all offers of a trip come from the same answer.
+A trip holds, from top to bottom:
+1. a block with the price and its verdict, on the color of the deal score, or `Warming up`; beside it the label, a mark for the best trip of the city, the dates and the home airport the trip starts from;
+2. a line per direction with airports and local times at its ends and a ring per stop. The line never breaks and fits a phone 320 px wide. Below it stand the day of the take-off, the travel time, the stops and the airlines. Each direction shows its own day, because a flight home can take off the day before you are back;
+3. the bags in the price and its age;
+4. a tag for demo and mock prices, and `Self-transfer possible` for the cities of `kiwi.self_transfer`;
+5. the usual price and, from the second day with a price on, the price history. A trip is not checked every day, so every day with a price is a dot; a solid line joins neighboring days, a fainter one crosses the gaps, and a dashed one is the usual price;
+6. up to four other dates with price, home airport and stops; the price is the booking link. They show no age, because all offers of a trip come from the same answer;
+7. the links `Kiwi.com` (the booking page, when there is one) and `Google Flights` (the same dates, to compare). The second carries neither the first hour nor the travel-time limits, so its title warns of flights that SkyWatch leaves out.
 
-Without a price the row gives the reason, one text per `no_data_reason`, and keeps the age of the last answer, the usual price and the sparkline when they exist.
+Without a price the block says `No price` and the text beside it gives the reason, one per `no_data_reason`, and the age of the last answer. The usual price and the history stay when they exist.
 
 ### 10.8 What SkyWatch looks for
 
-The page shows the rules in force: the source, home airports and home areas, trip types with their limits and reach, the calendar, the slots open on the day of the run with their date options, and how the scores work. It is built from `summary.json` alone, so it is the place to check a change of the settings. Rules that surprise have a sentence of their own: how days are counted, the first hours of the first day, with and without classes (§5.2), connections on one ticket, hidden-city tickets, which are left out, and the airlines that Kiwi.com does not sell (§5.3).
+The page shows the rules in force: the calendar as a drawing of the next year (`web/src/features/looksfor/year.ts`), trip types with their limits and reach, the slots open on the day of the run with their date options, the earliest take-offs per home airport, the source, home airports and home areas, and how the scores work. Where the drawing has no room for the dates, a table below it lists them; a screen reader always gets the table. The page is built from `summary.json` alone, so it is the place to check a change of the settings. Rules that surprise have a sentence of their own: how days are counted, the first hours of the first day, with and without classes (§5.2), connections on one ticket, hidden-city tickets, which are left out, and the airlines that Kiwi.com does not sell (§5.3).
 
-### 10.9 Telemetry & Health
+### 10.9 Health
 
-1. **Overview:** health with all its reasons, and start, duration and mode of the newest run.
-2. **How often prices are checked:** the cadence, the hourly triggers that GitHub skips, which runs count (§11.1), and what to expect. A round over all trips takes about `n` scrapes: `trips_total` × searches per checked trip of the newest run (2 when it checked none) ÷ `searches_per_scrape`, rounded up and at least 1. So every trip has an answer after `n` scrapes and is checked again every `n` to `n` + 1, the best deals in every scrape. With `d` = `min_baseline_days` most trips have a deal score after about `n` × `d` + 1 scrapes, and none before day `d` + 1. The text of a trip that was not checked yet uses the same `n`.
-3. **Source:** its status in words, last answer, last error, requests and latency.
-4. **Searches in the newest run:** the counters by outcome, trips checked and priced, extra searches, answer time, why the run stopped and the time used.
+1. **Head:** health with all its reasons, start, duration and mode of the newest run, and the next scrape.
+2. **The last 60 runs:** p50 and p95 per run as two lines, and a bar with the health of each run on the same axis. A run without a timed request leaves a gap. Pointer, touch and arrow keys read a single run.
+3. **Searches in the newest run:** the counters by outcome, trips checked and priced, extra searches, answer time, why the run stopped and the time used.
+4. **Source:** its status in words, last answer, last error, requests and latency.
 5. **Freshness:** trips with a price, checked within 1, 3 and 7 days, never checked or failed last time, and the median age of prices, in all and per slot, as of the newest run that saved its prices.
 6. **Coverage:** nations and trips by status, from `summary.json` like the prices on the page.
-7. **Latency trend:** p50 and p95 per run, and a ribbon with the health of each run. A run without a timed request leaves a gap.
+7. **How often prices are checked:** the cadence, the hourly triggers that GitHub skips, which runs count (§11.1), and what to expect. A round over all trips takes about `n` scrapes: `trips_total` × searches per checked trip of the newest run (2 when it checked none) ÷ `searches_per_scrape`, rounded up and at least 1. So every trip has an answer after `n` scrapes and is checked again every `n` to `n` + 1, the best deals in every scrape. With `d` = `min_baseline_days` most trips have a deal score after about `n` × `d` + 1 scrapes, and none before day `d` + 1. The text of a trip that was not checked yet uses the same `n`.
 8. **Runs,** newest first. A row opens to its reasons and notes.
 
 ### 10.10 Sample data and tests
@@ -1491,7 +1499,7 @@ The tests of the dashboard lie next to its code in `web/src/` (§10.10).
 
 `make test` runs all Python tests, `.venv/bin/python -m pytest tests/test_trips.py` one file. `make web-check` runs lint, tests and build of the dashboard. CI does both (§12.2).
 
-**Before a release** run `make gate`: the Python tests, the demo seed, then `web-check`, all without an error. Then open the dashboard with `make dev` and look at the globe, the directory, a nation and the telemetry page. A change in `skywatch/ingest/` also needs a dry run on a branch, because only the real server shows that it still understands the requests.
+**Before a release** run `make gate`: the Python tests, the demo seed, then `web-check`, all without an error. Then open the dashboard with `make dev` and look at both maps, the nation list, a nation, What SkyWatch looks for and Health, also at the width of a phone. A change in `skywatch/ingest/` also needs a dry run on a branch, because only the real server shows that it still understands the requests.
 
 The gate leaves demo bundles in `web/public/data/`. Only the workflow commits live ones, so restore the directory before you commit:
 

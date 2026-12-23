@@ -1,14 +1,15 @@
-import { Crosshair, MapPinned } from 'lucide-react'
 import type { CalendarBlock, CityDetail, SummarySettings, TripDetail } from '../../types/bundles'
-import { formatKm, formatMinutes } from '../../lib/format'
+import { Note } from '../../components/ui'
 import { cx } from '../../lib/status'
-import { eligibilityLine, tooFarForLines } from '../../lib/tripText'
+import { distanceText, listText, reachText } from '../../lib/tripText'
 import { TripRow } from './TripRow'
 
 interface CityCardProps {
   city: CityDetail
   /** All three trip types, switched off or not (calendar.trip_types). */
   tripTypes: CalendarBlock['trip_types']
+  /** The gateway note of the city when the nation does not already show it. */
+  gatewayNote: string | null
   settings: Pick<SummarySettings, 'origins' | 'fare_ttl_hours'>
   /** The scrapes it takes to check every trip once (scrapesPerRound). */
   scrapes: number
@@ -17,8 +18,14 @@ interface CityCardProps {
   onToggleFocus: (code: string) => void
 }
 
-/** One watched city (§10.7): where it is, which trip types it is looked for, and one row per trip. */
-export function CityCard({ city, tripTypes, settings, scrapes, nowMs, focused, onToggleFocus }: CityCardProps) {
+/** 'REK, airports KEF and RKV', or 'KIN' when the only airport has the code of the city. */
+function codesText({ code, airports }: CityDetail): string {
+  if (airports.length === 1 && airports[0] === code) return code
+  return `${code}, ${airports.length === 1 ? 'airport' : 'airports'} ${listText(airports)}`
+}
+
+/** One watched city (§10.7): where it is, which trip types it is looked for, and one strip per trip. */
+export function CityCard({ city, tripTypes, gatewayNote, settings, scrapes, nowMs, focused, onToggleFocus }: CityCardProps) {
   const headingId = `city-${city.code}`
   const row = (trip: TripDetail) => {
     // tripTypes holds every trip type (§9.1), so each trip finds the rule of its type.
@@ -27,57 +34,34 @@ export function CityCard({ city, tripTypes, settings, scrapes, nowMs, focused, o
   }
 
   return (
-    <article
-      aria-labelledby={headingId}
-      data-testid={`city-card-${city.code}`}
-      data-city={city.code}
-      className={cx('scroll-mt-3 rounded-md border bg-panel transition-colors', focused ? 'border-select/70' : 'border-line')}
-    >
-      <header className="flex flex-wrap items-start gap-x-3 gap-y-2 border-b border-line px-3 py-2.5">
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <h3 id={headingId} className="text-[0.9375rem] font-bold text-ink">
-            {city.name} <span className="num text-2xs font-normal text-ink-3">({city.code})</span>
-          </h3>
-          <p className="text-2xs text-ink-3">
-            Airports: <span className="num">{city.airports.join(', ')}</span>
-          </p>
-          <p className="text-2xs text-ink-2">
-            {formatKm(city.distance_km)} from the nearest home airport · at least about {formatMinutes(city.min_travel_minutes)} each way,
-            estimated from the distance
-          </p>
-          <p className="text-2xs text-ink-2">{eligibilityLine(city.eligible, tripTypes)}</p>
-          {tooFarForLines(city.eligible, tripTypes).map((line) => (
-            <p key={line} className="text-2xs text-ink-3">
-              {line}
-            </p>
-          ))}
-          {city.is_gateway && city.gateway_note && (
-            <p className="flex items-start gap-1.5 pt-1 text-2xs text-ink-2">
-              <MapPinned aria-hidden className="mt-px size-3.5 shrink-0 text-ink-3" />
-              <span>{city.gateway_note}</span>
-            </p>
-          )}
+    <article aria-labelledby={headingId} data-testid={`city-card-${city.code}`} data-city={city.code} className="flex scroll-mt-4 flex-col gap-4">
+      <header className="flex flex-col gap-1">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+            <h3 id={headingId} className="text-2xl font-bold">
+              {city.name}
+            </h3>
+            <span className="text-ink-2">{codesText(city)}</span>
+          </div>
+          {/* Below 1280 px the nation lies over the map, so there the button would change nothing the owner can see. */}
+          <button
+            type="button"
+            aria-pressed={focused}
+            onClick={() => onToggleFocus(city.code)}
+            title={`Highlight the trips to ${city.name} on the map`}
+            className={cx('btn btn-sm hidden xl:inline-flex', focused && 'btn-primary')}
+          >
+            Show on map
+          </button>
         </div>
-        {/* Below 1280 px the panel lies over the globe, so there the button would change nothing the owner can see. */}
-        <button
-          type="button"
-          aria-pressed={focused}
-          onClick={() => onToggleFocus(city.code)}
-          title={`Highlight the trips to ${city.name} on the globe`}
-          className={cx(
-            'hidden h-7 items-center gap-1 rounded border px-2 text-2xs whitespace-nowrap xl:inline-flex',
-            focused ? 'border-select/70 text-select' : 'border-line-strong text-ink-2 hover:text-ink',
-          )}
-        >
-          <Crosshair aria-hidden className="size-3.5" />
-          Show on globe
-        </button>
+        <p className="text-xs text-ink-2">{distanceText(city)}</p>
+        <p className="text-xs text-ink-2">{reachText(city.eligible, tripTypes)}</p>
+        {gatewayNote !== null && <Note lead="Gateway">{gatewayNote}</Note>}
       </header>
-
       {city.trips.length === 0 ? (
-        <p className="px-3 py-3 text-xs text-ink-3">No trip type this city qualifies for is open right now.</p>
+        <p>No trip type this city qualifies for is open right now.</p>
       ) : (
-        <ul aria-label={`Trips to ${city.name}`} className="divide-y divide-line/60 px-3">
+        <ul aria-label={`Trips to ${city.name}`} className="flex flex-col gap-2.5">
           {city.trips.map(row)}
         </ul>
       )}

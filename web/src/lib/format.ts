@@ -9,7 +9,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const NUMBER_WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
 
-/** Typographic minus (U+2212); B612 and JetBrains Mono both carry the glyph. */
+/** Typographic minus (U+2212); B612 carries the glyph. */
 export const MINUS = '−'
 /** The text of a missing value. */
 export const NOT_AVAILABLE = 'n/a'
@@ -67,14 +67,23 @@ export function formatCalendarDay(value: string | null | undefined, withWeekday 
   return withWeekday ? `${WEEKDAYS[d.weekday]} ${date}` : date
 }
 
-/** 'Thu Jun 3 → Sun Jun 6' */
+/** 'Thu Jun 3 to Sun Jun 6' */
 export function formatDateRange(depart: string, ret: string): string {
-  return `${formatDay(depart)} → ${formatDay(ret)}`
+  return `${formatDay(depart)} to ${formatDay(ret)}`
 }
 
-/** 'Thu Jun 3 → Sun Jun 6 · 4 days' (days count both travel days). */
+/** 'Thu Jun 3 to Sun Jun 6, 4 days' (days count both travel days). */
 export function formatTrip(depart: string, ret: string, days: number): string {
-  return `${formatDateRange(depart, ret)} · ${plural(days, 'day')}`
+  return `${formatDateRange(depart, ret)}, ${plural(days, 'day')}`
+}
+
+/** The dates of a trip where space is short: 'Mar 4 to 14', 'May 24 to Jun 11'. */
+export function formatDates(depart: string, ret: string): string {
+  const from = parseCalendarDate(depart)
+  const to = parseCalendarDate(ret)
+  if (!from || !to) return NOT_AVAILABLE
+  const sameMonth = from.month === to.month && from.year === to.year
+  return `${MONTHS[from.month - 1]} ${from.day} to ${sameMonth ? '' : `${MONTHS[to.month - 1]} `}${to.day}`
 }
 
 /**
@@ -134,13 +143,21 @@ export function roundAway(value: number): number {
 }
 
 /**
- * Price against the usual price, as the deal pill shows it: drop_pct 26.2 (cheaper) gives '−26%',
- * drop_pct -12 (pricier) gives '+12%'. Whole percent; zero gives '0%'.
+ * Price against the usual price, in whole percent: drop_pct 26.2 (cheaper) gives '26% below usual', -12 (pricier)
+ * '12% above usual', and a difference that rounds to zero 'At the usual price'.
  */
 export function formatPriceDelta(dropPct: number): string {
-  const delta = roundAway(-dropPct)
-  if (delta === 0) return '0%'
-  return delta < 0 ? `${MINUS}${Math.abs(delta)}%` : `+${delta}%`
+  const short = formatPriceDeltaShort(dropPct)
+  return short === AT_USUAL ? 'At the usual price' : `${short} usual`
+}
+
+const AT_USUAL = 'At usual'
+
+/** formatPriceDelta where space is short: '26% below', '12% above', 'At usual'. */
+export function formatPriceDeltaShort(dropPct: number): string {
+  const pct = roundAway(Math.abs(dropPct))
+  if (pct === 0) return AT_USUAL
+  return `${pct}% ${dropPct > 0 ? 'below' : 'above'}`
 }
 
 /**
@@ -161,6 +178,15 @@ export function formatMinutes(minutes: number | null | undefined): string {
   const m = total % 60
   if (h === 0) return `${m} min`
   return m === 0 ? `${h} h` : `${h} h ${m} min`
+}
+
+/** How long a run took: 985 seconds are '16 min 25 s', an hour or more has no seconds: '1 h 2 min'. */
+export function formatSeconds(seconds: number | null | undefined): string {
+  if (!isFiniteNumber(seconds)) return NOT_AVAILABLE
+  const total = Math.max(0, Math.round(seconds))
+  if (total < 60) return `${total} s`
+  const minutes = Math.floor(total / 60)
+  return total >= 3600 || total % 60 === 0 ? formatMinutes(minutes) : `${minutes} min ${total % 60} s`
 }
 
 /** A time limit of the settings: 168 hours are '7 days', 36 hours, which are no whole days, '36 hours'. */
@@ -188,19 +214,18 @@ function parseInstant(iso: string | null | undefined): number | null {
   return Number.isNaN(t) ? null : t
 }
 
-/** Human span: '2h 14m', '3d 4h', '45s'. */
+/** Human span: '45 s', '46 min', '2 h 14 min', '3 d 4 h'. */
 function formatSpan(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000))
-  if (s < 60) return `${s}s`
+  if (s < 60) return `${s} s`
   const m = Math.floor(s / 60)
-  if (m < 60) return `${m}m`
   const h = Math.floor(m / 60)
-  if (h < 48) return `${h}h ${String(m % 60).padStart(2, '0')}m`
+  if (h < 48) return formatMinutes(m)
   const d = Math.floor(h / 24)
-  return `${d}d ${h % 24}h`
+  return h % 24 === 0 ? `${d} d` : `${d} d ${h % 24} h`
 }
 
-/** Relative time of a run from an ISO timestamp: '2h 14m ago', 'in 5m', 'just now'. */
+/** Relative time of a run from an ISO timestamp: '2 h 14 min ago', 'in 5 min', 'just now'. */
 export function formatRelative(iso: string | null | undefined, nowMs: number): string {
   const t = parseInstant(iso)
   if (t === null) return NOT_AVAILABLE
@@ -224,53 +249,37 @@ export function formatAge(iso: string | null | undefined, nowMs: number): string
   return `${plural(Math.floor(days / 7), 'week')} ago`
 }
 
-/** The age of a price where space is short: '<1h ago', '5h ago', '3d ago', '3w ago', in the steps of formatAge. */
+/** The age of a price where space is short: 'under 1 h ago', '5 h ago', '3 d ago', '3 w ago', in the steps of formatAge. */
 export function formatAgeShort(iso: string | null | undefined, nowMs: number): string {
   const t = parseInstant(iso)
   if (t === null) return NOT_AVAILABLE
   const hours = Math.floor((nowMs - t) / 3_600_000)
-  if (hours < 1) return '<1h ago'
-  if (hours < 24) return `${hours}h ago`
+  if (hours < 1) return 'under 1 h ago'
+  if (hours < 24) return `${hours} h ago`
   const days = Math.floor(hours / 24)
-  return days < 14 ? `${days}d ago` : `${Math.floor(days / 7)}w ago`
+  return days < 14 ? `${days} d ago` : `${Math.floor(days / 7)} w ago`
 }
 
-function utcClock(d: Date, withSeconds: boolean): string {
-  const hh = String(d.getUTCHours()).padStart(2, '0')
-  const mm = String(d.getUTCMinutes()).padStart(2, '0')
-  const ss = String(d.getUTCSeconds()).padStart(2, '0')
-  return `${hh}:${mm}${withSeconds ? `:${ss}` : ''}`
+function utcClock(d: Date): string {
+  return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`
 }
 
-/** 'Dec 8 07:17 UTC' (timestamps are UTC instants; shown in UTC to match the cron). */
-export function formatUtc(iso: string | null | undefined, withSeconds = false): string {
+/** 'Dec 8, 07:17 UTC' (timestamps are UTC instants; shown in UTC to match the cron). */
+export function formatUtc(iso: string | null | undefined): string {
   const t = parseInstant(iso)
-  if (t === null) return NOT_AVAILABLE
-  const d = new Date(t)
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()} ${utcClock(d, withSeconds)} UTC`
+  return t === null ? NOT_AVAILABLE : `${formatUtcDay(iso)}, ${formatUtcTime(iso)}`
 }
 
 /** '12:47 UTC' */
 export function formatUtcTime(iso: string | null | undefined): string {
   const t = parseInstant(iso)
-  if (t === null) return NOT_AVAILABLE
-  return `${utcClock(new Date(t), false)} UTC`
+  return t === null ? NOT_AVAILABLE : `${utcClock(new Date(t))} UTC`
 }
 
-/** Short UTC label for chart axes: 'Dec 8 07Z'. */
-export function formatUtcShort(iso: string): string {
+/** The UTC day of an instant: 'Dec 8'. */
+export function formatUtcDay(iso: string | null | undefined): string {
   const t = parseInstant(iso)
-  if (t === null) return ''
+  if (t === null) return NOT_AVAILABLE
   const d = new Date(t)
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2, '0')}Z`
-}
-
-/** Escape text for the globe's HTML tooltips (data is untrusted). */
-export function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`
 }

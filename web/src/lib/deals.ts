@@ -1,10 +1,10 @@
-/** Trip and nation display rules shared by the globe, the directory and the drill-down. */
+/** Trip display rules shared by the map, the nation list and the nation panel. */
 import type { CalendarBlock, FareSource, Scores, TripStatus, TripTypeInfo } from '../types/bundles'
 import { DEAL_TIERS, NO_DATA_COLOR, WARMING_COLOR } from './colors'
 import { plural } from './format'
 
 /**
- * Globe color mode (§10.5): "Deal score" colors a VERIFIED trip by its deal score and a warming trip cyan;
+ * The color mode of the map (§10.5): "Deal score" colors a VERIFIED trip by its deal score and a warming trip cyan;
  * "Preview score" colors every trip with a price by its preview score.
  */
 export type ColorMode = 'deal' | 'preview'
@@ -27,13 +27,18 @@ export function isDeal(t: StatusAndScores | null | undefined): boolean {
   return Boolean(t && t.status === 'VERIFIED' && t.scores.tier !== null && DEAL_TIERS.has(t.scores.tier))
 }
 
-/** 'Warming up 2/3 days': the earlier days with a price, capped at the requirement. */
-export function warmupText(sampleDays: number, requiredDays: number): string {
-  const days = Math.max(0, Math.min(sampleDays, requiredDays))
-  return `Warming up ${days}/${plural(requiredDays, 'day')}`
+/** The earlier days with a price, capped at the requirement: { done: 2, text: '2 of 7 days' }. */
+export function warmupDays(sampleDays: number, requiredDays: number): { done: number; text: string } {
+  const done = Math.max(0, Math.min(sampleDays, requiredDays))
+  return { done, text: `${done} of ${plural(requiredDays, 'day')}` }
 }
 
-/** The title of the warming pill: why a trip seen today for the first time still says 0. */
+/** 'Warming up, 2 of 7 days' */
+export function warmupText(sampleDays: number, requiredDays: number): string {
+  return `Warming up, ${warmupDays(sampleDays, requiredDays).text}`
+}
+
+/** The title of the warm-up meter: why a trip seen today for the first time still says 0. */
 export function warmupTitle(requiredDays: number): string {
   return `A deal score needs a price on ${plural(requiredDays, 'earlier day')}. The price of a day counts from the next day on.`
 }

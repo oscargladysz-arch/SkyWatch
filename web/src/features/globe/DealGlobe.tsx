@@ -1,74 +1,51 @@
 /**
- * The 3D deal globe (lazy chunk: three.js + globe.gl + country shapes).
- * Data objects are kept referentially stable so three-globe only diffs what changed;
- * colors and emphasis flow through accessors.
+ * The globe, the second view of the deal map (lazy chunk: three.js + globe.gl). It draws the trips of the range map.
+ * Data objects are kept referentially stable so three-globe only diffs what changed; colors and emphasis flow through
+ * accessors.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Globe, { type GlobeMethods } from 'react-globe.gl'
 import { CanvasTexture, MeshBasicMaterial, SRGBColorSpace } from 'three'
-import type { GlobeArc, GlobePoint } from '../../types/bundles'
-import { NO_DATA_COLOR, withAlpha } from '../../lib/colors'
+import type { GlobeArc, GlobePoint, LatLon, NationSummary, TripTypeInfo } from '../../types/bundles'
+import { withAlpha } from '../../lib/colors'
 import type { ColorMode } from '../../lib/deals'
-import { type PointView, arcGradient } from '../../lib/globeData'
-import { countryShape, drawGlobeTexture } from './geo'
-
-export interface CityDatum {
-  kind: 'city'
-  point: GlobePoint
-}
-/** The one home point: the mean of the six home airports (summary.home). */
-export interface HomeDatum {
-  kind: 'home'
-  lat: number
-  lon: number
-}
-export type PointDatum = CityDatum | HomeDatum
-/** An arc from home to the point of its city. */
-export interface ArcDatum {
-  arc: GlobeArc
-  startLat: number
-  startLng: number
-  endLat: number
-  endLng: number
-}
-export interface FlyTarget {
-  lat: number
-  lng: number
-  altitude: number
-}
+import { type CityName, type PointView, arcGradient, namedCities } from '../../lib/globeData'
+import type { MapTarget } from '../map/geometry'
+import { countryShape } from '../map/world'
+import { apart, routeHeight } from './space'
+import { GLOBE_COLORS, drawGlobeTexture } from './texture'
 
 export interface DealGlobeProps {
-  width: number
-  height: number
-  home: HomeDatum
-  cities: readonly CityDatum[]
-  arcs: readonly ArcDatum[]
+  size: number
+  home: LatLon
+  tripTypes: readonly TripTypeInfo[]
+  nations: readonly NationSummary[]
+  points: readonly GlobePoint[]
+  /** The drawn trips, one per city. */
+  arcs: readonly GlobeArc[]
   pointViews: ReadonlyMap<string, PointView>
+  /** The cities of the best deals, the best first: thicker routes, larger dots and names. */
+  topCities: readonly string[]
   mode: ColorMode
-  /** Hovered or selected city: its arcs are emphasized and animated. */
-  focusCity: string | null
-  selectedCity: string | null
   selectedNation: string | null
-  flyTo: FlyTarget | null
+  selectedCity: string | null
+  hoverCity: string | null
+  onHover: (target: MapTarget | null) => void
+  onSelectCity: (iso2: string, city: string) => void
   autoRotate: boolean
   reducedMotion: boolean
-  arcTooltip: (d: ArcDatum) => string
-  pointTooltip: (d: PointDatum) => string
-  onHoverCity: (city: string | null) => void
-  onSelectCity: (iso2: string, city: string) => void
 }
 
-const HOME_VIEW: FlyTarget = { lat: 31, lng: -42, altitude: 2.35 }
-const SELECT = '#E879F9'
-const HOME_COLOR = '#F8FAFC'
-const HOLLOW_COLOR = '#94A3B8'
-// A city that is not looked for under the trip filter: a faint fill (still hoverable) inside a thin ring.
+const HOME_VIEW = { lat: 31, lon: -42, altitude: 1.55 }
+const CITY_ALTITUDE = 1.35
+const NATION_ALTITUDE = 1.5
+/** Between a route and its city the pointer is on nothing for a moment: the tooltip waits this long before it goes. */
+const HOVER_GRACE_MS = 140
+// A city beyond the reach of the trip type: a faint fill (still hoverable) inside a thin ring.
 const HOLLOW_RADIUS_DEG = 0.24
 const HOLLOW_SEGMENTS = 16
 
-interface RingDatum {
-  lat: number
-  lng: number
+interface RingDatum extends LatLon {
   color: string
   maxRadius: number
   speed: number
@@ -80,7 +57,7 @@ interface HollowDatum {
 }
 
 /** A closed ring of [lat, lng] points around a city, widened in longitude so it stays round. */
-function hollowRing(lat: number, lon: number): Array<[number, number]> {
+function hollowRing({ lat, lon }: LatLon): Array<[number, number]> {
   const stretch = 1 / Math.max(Math.cos((lat * Math.PI) / 180), 0.2)
   return Array.from({ length: HOLLOW_SEGMENTS + 1 }, (_, i) => {
     const a = (2 * Math.PI * i) / HOLLOW_SEGMENTS
@@ -88,42 +65,22 @@ function hollowRing(lat: number, lon: number): Array<[number, number]> {
   })
 }
 
-// Static accessors live at module scope so their identity never changes between renders.
-const pointLat = (d: object) => {
-  const p = d as PointDatum
-  return p.kind === 'home' ? p.lat : p.point.lat
-}
-const pointLng = (d: object) => {
-  const p = d as PointDatum
-  return p.kind === 'home' ? p.lon : p.point.lon
-}
-const pointAltitude = (d: object) => ((d as PointDatum).kind === 'home' ? 0.02 : 0.007)
+// Static accessors live at module scope so their identity never changes between renders. A point is a city or home.
+const cityOf = (d: object): GlobePoint | null => ('city' in d ? (d as GlobePoint) : null)
+const pointAltitude = (d: object) => (cityOf(d) ? 0.007 : 0.02)
 const ringColor = (d: object) => (t: number) => withAlpha((d as RingDatum).color, Math.max(0, 1 - t) * 0.85)
-const hollowColor = () => withAlpha(HOLLOW_COLOR, 0.7)
-const polygonCapColor = () => withAlpha(SELECT, 0.08)
+const hollowColor = () => 'rgba(255,255,255,0.6)'
+const SELECTED_ROUTE = [GLOBE_COLORS.route, GLOBE_COLORS.route]
+const polygonCapColor = () => withAlpha(GLOBE_COLORS.route, 0.35)
 const polygonSideColor = () => 'rgba(0,0,0,0)'
-const polygonStrokeColor = () => withAlpha(SELECT, 0.75)
+const polygonStrokeColor = () => GLOBE_COLORS.route
+
+/** The side of its dot a name stands on: left of a city east of the middle of the view, where the edge would cut it off. */
+const nameSide = (lon: number, viewLon: number) => (Math.sin(((lon - viewLon) * Math.PI) / 180) > 0.3 ? 'left' : 'right')
 
 export default function DealGlobe(props: DealGlobeProps) {
-  const {
-    width,
-    height,
-    home,
-    cities,
-    arcs,
-    pointViews,
-    mode,
-    focusCity,
-    selectedCity,
-    selectedNation,
-    flyTo,
-    autoRotate,
-    reducedMotion,
-    arcTooltip,
-    pointTooltip,
-    onHoverCity,
-    onSelectCity,
-  } = props
+  const { size, home, tripTypes, nations, points, arcs, pointViews, topCities, mode, selectedNation, selectedCity, hoverCity, onHover, onSelectCity, autoRotate, reducedMotion } = props
+  const focusCity = hoverCity ?? selectedCity
   const globeRef = useRef<GlobeMethods | undefined>(undefined)
   const [ready, setReady] = useState(false)
   const [pointerInside, setPointerInside] = useState(false)
@@ -134,19 +91,18 @@ export default function DealGlobe(props: DealGlobeProps) {
     canvas?.addEventListener('webglcontextlost', onLost)
     return () => canvas?.removeEventListener('webglcontextlost', onLost)
   }, [ready])
-  // The boundary around the globe shows its text and the button.
+  // The boundary around the globe shows its text and the buttons.
   if (lost) throw new Error('The globe lost its WebGL context')
 
-  // Dark instrument globe: unlit material + runtime-drawn land texture.
   const material = useMemo(() => {
-    const canvas = drawGlobeTexture(2048)
+    const canvas = drawGlobeTexture(home, tripTypes)
     const map = canvas ? new CanvasTexture(canvas) : null
     if (map) {
       map.colorSpace = SRGBColorSpace
       map.anisotropy = 4
     }
-    return new MeshBasicMaterial({ map, color: map ? 0xffffff : 0x0b1424 })
-  }, [])
+    return new MeshBasicMaterial({ map, color: map ? 0xffffff : GLOBE_COLORS.break_11 })
+  }, [home, tripTypes])
   useEffect(
     () => () => {
       material.map?.dispose()
@@ -155,23 +111,29 @@ export default function DealGlobe(props: DealGlobeProps) {
     [material],
   )
 
-  const points = useMemo<PointDatum[]>(() => [home, ...cities], [home, cities])
+  const pointsData = useMemo<object[]>(() => [home, ...points], [home, points])
+  const cities = useMemo(() => new Map(points.map((p) => [p.city, p])), [points])
+  const arcEnd = useMemo(
+    () => ({
+      lat: (d: object) => cities.get((d as GlobeArc).city)?.lat ?? home.lat,
+      lon: (d: object) => cities.get((d as GlobeArc).city)?.lon ?? home.lon,
+      height: (d: object) => routeHeight(home, cities.get((d as GlobeArc).city) ?? home),
+    }),
+    [cities, home],
+  )
 
   // One slow ring at home, plus a quicker ping at the selected city; none under reduced motion.
   const rings = useMemo<RingDatum[]>(() => {
     if (reducedMotion) return []
-    const out: RingDatum[] = [{ lat: home.lat, lng: home.lon, color: HOME_COLOR, maxRadius: 3, speed: 0.6, period: 2600 }]
-    const sel = selectedCity ? cities.find((c) => c.point.city === selectedCity) : null
-    if (sel) out.push({ lat: sel.point.lat, lng: sel.point.lon, color: SELECT, maxRadius: 3.2, speed: 1.8, period: 1300 })
+    const out: RingDatum[] = [{ lat: home.lat, lon: home.lon, color: '#FFFFFF', maxRadius: 3, speed: 0.6, period: 2600 }]
+    const sel = selectedCity === null ? undefined : cities.get(selectedCity)
+    if (sel) out.push({ lat: sel.lat, lon: sel.lon, color: GLOBE_COLORS.route, maxRadius: 3.2, speed: 1.8, period: 1300 })
     return out
   }, [home, cities, selectedCity, reducedMotion])
 
   const hollows = useMemo<HollowDatum[]>(
-    () =>
-      cities
-        .filter((c) => pointViews.get(c.point.city)?.kind === 'not-eligible')
-        .map((c) => ({ city: c.point.city, points: hollowRing(c.point.lat, c.point.lon) })),
-    [cities, pointViews],
+    () => points.filter((p) => pointViews.get(p.city)?.kind === 'not-eligible').map((p) => ({ city: p.city, points: hollowRing(p) })),
+    [points, pointViews],
   )
 
   const polygons = useMemo(() => {
@@ -179,6 +141,10 @@ export default function DealGlobe(props: DealGlobeProps) {
     return shape ? [shape] : []
   }, [selectedNation])
 
+  const isSelected = useMemo(
+    () => (p: { city: string; iso2: string }) => (selectedCity !== null ? p.city === selectedCity : p.iso2 === selectedNation),
+    [selectedCity, selectedNation],
+  )
   const emphasisOf = useMemo(() => {
     return (a: GlobeArc): 'normal' | 'focus' | 'dim' => {
       if (focusCity) return a.city === focusCity ? 'focus' : 'dim'
@@ -187,18 +153,53 @@ export default function DealGlobe(props: DealGlobeProps) {
     }
   }, [focusCity, selectedNation])
 
-  // ---- accessors (identity changes only when their inputs change)
-  const arcColor = useMemo(() => (d: object) => arcGradient((d as ArcDatum).arc, mode, emphasisOf((d as ArcDatum).arc)), [mode, emphasisOf])
-  const arcStroke = useMemo(
-    () => (d: object) => {
-      // Unfocused arcs are 1px GL lines (null stroke); the focused city's arcs become tubes.
-      return emphasisOf((d as ArcDatum).arc) === 'focus' ? 0.5 : null
-    },
-    [emphasisOf],
+  const top = useMemo(() => new Set(selectedNation === null ? topCities : []), [selectedNation, topCities])
+  const names = useMemo(
+    () => apart(namedCities(points, pointViews, { selectedNation, selectedCity, topCities })),
+    [points, pointViews, selectedNation, selectedCity, topCities],
   )
-  // Only the focused city's arcs carry the traveling-dash animation.
+
+  const viewLon = useRef(HOME_VIEW.lon)
+  const nameEls = useRef(new Map<string, { lon: number; el: HTMLElement }>())
+  const naming = useMemo(
+    () => ({
+      /** The name of a city, beside its dot. globe.gl puts the middle of the element on the city and hides it behind the globe. */
+      element: (d: object) => {
+        const { city, lon, text } = d as CityName
+        const place = document.createElement('div')
+        const el = document.createElement('span')
+        el.className =
+          'absolute -translate-y-1/2 rounded-[3px] bg-ink px-1.25 py-px text-xs font-bold whitespace-nowrap text-white data-[side=left]:right-2.5 data-[side=right]:left-2.5'
+        el.textContent = text
+        el.dataset.side = nameSide(lon, viewLon.current)
+        place.append(el)
+        nameEls.current.set(city, { lon, el })
+        return place
+      },
+      turn: ({ lng }: { lng: number }) => {
+        viewLon.current = lng
+        for (const { lon, el } of nameEls.current.values()) el.dataset.side = nameSide(lon, lng)
+      },
+    }),
+    [],
+  )
+
+  // ---- accessors (identity changes only when their inputs change)
+  const arcColor = useMemo(
+    () => (d: object) => {
+      const a = d as GlobeArc
+      return isSelected(a) ? SELECTED_ROUTE : arcGradient(a, mode, focusCity === null && top.has(a.city) ? 'focus' : emphasisOf(a))
+    },
+    [mode, emphasisOf, isSelected, focusCity, top],
+  )
+  // Other arcs are 1px GL lines (null stroke); the ones in focus and those of the best deals are tubes.
+  const arcStroke = useMemo(
+    () => (d: object) => (emphasisOf(d as GlobeArc) === 'focus' ? 0.5 : top.has((d as GlobeArc).city) ? 0.35 : null),
+    [emphasisOf, top],
+  )
+  // Only the route of the focused city runs.
   const dash = useMemo(() => {
-    const animated = (d: object) => !reducedMotion && focusCity !== null && (d as ArcDatum).arc.city === focusCity
+    const animated = (d: object) => !reducedMotion && focusCity !== null && (d as GlobeArc).city === focusCity
     return {
       length: (d: object) => (animated(d) ? 0.32 : 1),
       gap: (d: object) => (animated(d) ? 0.1 : 0),
@@ -206,63 +207,62 @@ export default function DealGlobe(props: DealGlobeProps) {
     }
   }, [focusCity, reducedMotion])
 
-  const labels = useMemo(
-    () => ({
-      arc: (d: object) => arcTooltip(d as ArcDatum),
-      point: (d: object) => pointTooltip(d as PointDatum),
-    }),
-    [arcTooltip, pointTooltip],
-  )
-
-  const handlers = useMemo(
-    () => ({
-      arcHover: (d: object | null) => onHoverCity(d ? (d as ArcDatum).arc.city : null),
-      arcClick: (d: object) => onSelectCity((d as ArcDatum).arc.iso2, (d as ArcDatum).arc.city),
+  const grace = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(grace.current), [])
+  const handlers = useMemo(() => {
+    const hover = (target: MapTarget | null) => {
+      window.clearTimeout(grace.current)
+      if (target === null) grace.current = window.setTimeout(() => onHover(null), HOVER_GRACE_MS)
+      else onHover(target)
+    }
+    return {
+      arcHover: (d: object | null) => hover(d ? { kind: 'city', city: (d as GlobeArc).city } : null),
+      arcClick: (d: object) => onSelectCity((d as GlobeArc).iso2, (d as GlobeArc).city),
       pointHover: (d: object | null) => {
-        const p = d as PointDatum | null
-        onHoverCity(p && p.kind === 'city' ? p.point.city : null)
+        const p = d && cityOf(d)
+        hover(p ? { kind: 'city', city: p.city } : d ? { kind: 'home' } : null)
       },
       pointClick: (d: object) => {
-        const p = d as PointDatum
-        if (p.kind === 'city') onSelectCity(p.point.iso2, p.point.city)
+        const p = cityOf(d)
+        if (p) onSelectCity(p.iso2, p.city)
       },
-    }),
-    [onHoverCity, onSelectCity],
-  )
+    }
+  }, [onHover, onSelectCity])
 
   const pointColor = useMemo(
     () => (d: object) => {
-      const p = d as PointDatum
-      if (p.kind === 'home') return HOME_COLOR
-      if (p.point.city === selectedCity) return SELECT
-      const v = pointViews.get(p.point.city)
-      if (!v) return NO_DATA_COLOR
-      if (v.kind === 'not-eligible') return withAlpha(HOLLOW_COLOR, 0.12)
-      const dimmed = focusCity ? p.point.city !== focusCity : selectedNation !== null && p.point.iso2 !== selectedNation
-      if (v.kind === 'no-price') return withAlpha(v.color, dimmed ? 0.4 : 0.75)
+      const p = cityOf(d)
+      if (!p) return '#FFFFFF'
+      if (isSelected(p)) return GLOBE_COLORS.route
+      const v = pointViews.get(p.city)
+      if (v?.kind === 'not-eligible') return 'rgba(255,255,255,0.12)'
+      const dimmed = focusCity ? p.city !== focusCity : selectedNation !== null && p.iso2 !== selectedNation
+      if (v?.kind !== 'priced') return withAlpha(GLOBE_COLORS.noPrice, dimmed ? 0.4 : 0.75)
       return dimmed ? withAlpha(v.color, 0.45) : v.color
     },
-    [pointViews, selectedCity, focusCity, selectedNation],
+    [pointViews, isSelected, focusCity, selectedNation],
   )
   const pointRadius = useMemo(
     () => (d: object) => {
-      const p = d as PointDatum
-      if (p.kind === 'home') return 0.34
-      if (p.point.city === selectedCity || p.point.city === focusCity) return 0.42
-      const kind = pointViews.get(p.point.city)?.kind
-      return kind === 'priced' ? 0.27 : kind === 'no-price' ? 0.17 : 0.2
+      const p = cityOf(d)
+      if (!p) return 0.5
+      if (isSelected(p) || p.city === focusCity) return 0.8
+      if (top.has(p.city)) return 0.65
+      const kind = pointViews.get(p.city)?.kind
+      return kind === 'priced' ? 0.4 : kind === 'no-price' ? 0.3 : 0.25
     },
-    [pointViews, selectedCity, focusCity],
+    [pointViews, isSelected, focusCity, top],
   )
-  // ---- camera: fly only when the target coordinates change (not on every data refresh).
-  const flyLat = flyTo?.lat ?? HOME_VIEW.lat
-  const flyLng = flyTo?.lng ?? HOME_VIEW.lng
-  const flyAlt = flyTo?.altitude ?? HOME_VIEW.altitude
+
+  // ---- camera: fly only when the coordinates change (not on every data refresh).
+  const target = (selectedCity === null ? undefined : cities.get(selectedCity)) ?? nations.find((n) => n.iso2 === selectedNation)?.centroid ?? HOME_VIEW
+  const { lat, lon } = target
+  const altitude = target === HOME_VIEW ? HOME_VIEW.altitude : selectedCity === null ? NATION_ALTITUDE : CITY_ALTITUDE
   useEffect(() => {
     const g = globeRef.current
     if (!g || !ready) return
-    g.pointOfView({ lat: flyLat, lng: flyLng, altitude: flyAlt }, reducedMotion ? 0 : 1200)
-  }, [flyLat, flyLng, flyAlt, ready, reducedMotion])
+    g.pointOfView({ lat, lng: lon, altitude }, reducedMotion ? 0 : 1200)
+  }, [lat, lon, altitude, ready, reducedMotion])
 
   useEffect(() => {
     const controls = globeRef.current?.controls()
@@ -280,65 +280,72 @@ export default function DealGlobe(props: DealGlobeProps) {
       onPointerEnter={() => setPointerInside(true)}
       onPointerLeave={() => {
         setPointerInside(false)
-        onHoverCity(null)
+        window.clearTimeout(grace.current)
+        onHover(null)
       }}
     >
       <Globe
         ref={globeRef}
-        width={width}
-        height={height}
+        width={size}
+        height={size}
         rendererConfig={{ antialias: true, alpha: true, powerPreference: 'high-performance' }}
-        animateIn={!reducedMotion}
+        animateIn={false}
         backgroundColor="rgba(0,0,0,0)"
         globeMaterial={material}
-        showAtmosphere
-        atmosphereColor="#5b7bb8"
-        atmosphereAltitude={0.13}
+        showAtmosphere={false}
         onGlobeReady={() => setReady(true)}
-        // arcs: home to each drawn trip's city
+        onZoom={naming.turn}
+        // arcs: home to the city of each drawn trip
         arcsData={arcs as object[]}
-        arcStartLat="startLat"
-        arcStartLng="startLng"
-        arcEndLat="endLat"
-        arcEndLng="endLng"
+        arcStartLat={home.lat}
+        arcStartLng={home.lon}
+        arcEndLat={arcEnd.lat}
+        arcEndLng={arcEnd.lon}
         arcColor={arcColor}
         arcStroke={arcStroke}
-        arcAltitudeAutoScale={0.3}
+        arcAltitude={arcEnd.height}
         arcCurveResolution={48}
         arcCircularResolution={4}
         arcDashLength={dash.length}
         arcDashGap={dash.gap}
         arcDashAnimateTime={dash.time}
         arcsTransitionDuration={0}
-        arcLabel={labels.arc}
         onArcHover={handlers.arcHover}
         onArcClick={handlers.arcClick}
-        // points: home + one per monitored city
-        pointsData={points}
-        pointLat={pointLat}
-        pointLng={pointLng}
+        // points: home and one per watched city
+        pointsData={pointsData}
+        pointLat="lat"
+        pointLng="lon"
         pointColor={pointColor}
         pointRadius={pointRadius}
         pointAltitude={pointAltitude}
         pointResolution={10}
         pointsTransitionDuration={0}
-        pointLabel={labels.point}
         onPointHover={handlers.pointHover}
         onPointClick={handlers.pointClick}
-        // outlines of the cities the trip filter does not look for
+        // outlines of the cities beyond the reach of the trip type
         pathsData={hollows}
         pathPoints="points"
         pathPointAlt={0.002}
         pathColor={hollowColor}
         pathStroke={null}
         pathTransitionDuration={0}
-        // home beacon + selected-city ping
+        // home beacon and the ping of the selected city
         ringsData={rings}
+        ringLat="lat"
+        ringLng="lon"
         ringColor={ringColor}
         ringMaxRadius="maxRadius"
         ringPropagationSpeed="speed"
         ringRepeatPeriod="period"
-        // selected nation outline
+        // names of the best deals or of the open nation
+        htmlElementsData={names}
+        htmlLat="lat"
+        htmlLng="lon"
+        htmlAltitude={0.01}
+        htmlElement={naming.element}
+        htmlTransitionDuration={0}
+        // the open nation
         polygonsData={polygons}
         polygonCapColor={polygonCapColor}
         polygonSideColor={polygonSideColor}

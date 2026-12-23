@@ -7,15 +7,11 @@ interface SparklineProps {
   median: number | null
   /** The current price (end marker); null for a trip without a price. */
   current: number | null
-  /** Color of the current-price marker. */
-  color: string
   /** Accessible subject, e.g. "Long weekend in Reykjavik". */
   subject: string
   width?: number
   height?: number
 }
-
-const SURFACE = '#0D1422'
 
 /**
  * Compact price history: one small dot per day with a price, a dashed line at the usual price, and the
@@ -23,18 +19,14 @@ const SURFACE = '#0D1422'
  * so days can be without a price: a solid line joins neighbouring days only, and a fainter one leads
  * across the gaps to the current price. One day with a price is no history yet.
  */
-export function Sparkline({ data, median, current, color, subject, width = 96, height = 28 }: SparklineProps) {
+export function Sparkline({ data, median, current, subject, width = 172, height = 44 }: SparklineProps) {
   const values = data?.values ?? []
   const observed = values.filter((v): v is number => v !== null)
   if (observed.length < 2) {
-    return (
-      <span className="inline-block text-2xs text-ink-3" style={{ minWidth: width }}>
-        No price history yet
-      </span>
-    )
+    return <span className="text-xs text-ink-2">No price history yet</span>
   }
 
-  const pad = 3
+  const pad = 6
   const domain = [...observed]
   if (median !== null) domain.push(median)
   if (current !== null) domain.push(current)
@@ -70,33 +62,18 @@ export function Sparkline({ data, median, current, color, subject, width = 96, h
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}
-      className="block overflow-visible"
+      className="block max-w-full"
     >
       <title>{label}</title>
-      {median !== null && (
-        <line
-          x1={pad}
-          x2={width - pad}
-          y1={y(median)}
-          y2={y(median)}
-          stroke="#7A8AA3"
-          strokeWidth={1}
-          strokeDasharray="2 2"
-          opacity={0.8}
-        >
-          <title>usual</title>
-        </line>
-      )}
-      {trail.length > 1 && (
-        <path data-part="trail" d={`M${trail.join('L')}`} fill="none" stroke="#94A3B8" strokeWidth={1} strokeLinejoin="round" opacity={0.45} />
-      )}
-      {steps.length > 0 && (
-        <path data-part="steps" d={steps.join('')} fill="none" stroke="#94A3B8" strokeWidth={1.5} strokeLinecap="round" />
-      )}
+      {median !== null && <line x1="0" x2={width} y1={y(median)} y2={y(median)} strokeWidth="1.25" strokeDasharray="5 4" className="stroke-ink-2" />}
+      <g fill="none" strokeLinecap="round" strokeLinejoin="round" className="stroke-near">
+        {trail.length > 1 && <path data-part="trail" d={`M${trail.join('L')}`} opacity={0.45} />}
+        {steps.length > 0 && <path data-part="steps" d={steps.join('')} strokeWidth="2" />}
+      </g>
       {seen.map((p) => (
-        <circle key={p.i} data-part="seen" cx={x(p.i)} cy={y(p.v)} r={1.5} fill="#94A3B8" />
+        <circle key={p.i} data-part="seen" cx={x(p.i)} cy={y(p.v)} r="2" className="fill-near" />
       ))}
-      {current !== null && <circle data-part="current" cx={x(n - 1)} cy={y(current)} r={3} fill={color} stroke={SURFACE} strokeWidth={1.5} />}
+      {current !== null && <circle data-part="current" cx={x(n - 1)} cy={y(current)} r="5" stroke="#fff" strokeWidth="2" className="fill-route" />}
     </svg>
   )
 }

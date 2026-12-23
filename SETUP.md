@@ -68,7 +68,7 @@ the hourly trigger does the work. The workflow **CI** runs the tests on every pu
   it sparingly. To try a change of the code against Kiwi.com, push it to a branch and start a dry run there.
 - **`send_alerts`** unchecked: the run scrapes as usual and sends no alert.
 - **A failed scrape** commits what it stored in `data/`, deploys the previous prices again and turns the run
-  red, so GitHub emails you. **Telemetry & Health** shows the error, but only the log does after most mistakes
+  red, so GitHub emails you. **Health** shows the error, but only the log does after most mistakes
   in the settings, a refused state file or the 30-minute limit. Before the first good scrape the dashboard
   says "No data yet".
 - **A failed build or deploy** loses nothing, because the prices are on `main` already. Open the run and
@@ -151,7 +151,7 @@ command only lists the files.
 
 ## 8. When Kiwi.com refuses or blocks
 
-**Where to look.** **Telemetry & Health** on the dashboard shows the health of the newest run with its
+**Where to look.** **Health** on the dashboard shows the health of the newest run with its
 reasons, the status of Kiwi.com, why the run stopped, and the last 60 runs with their notes. The log of the
 step "Scrape, score & export" has one line per request and a summary at the end.
 
@@ -274,7 +274,7 @@ cannot load the settings: unknown key trips.first_day_hour
 this file. Every run fails until you restore it from git or delete it, and push.
 
 **Alerts are sent once,** by the run that saw the price. When Telegram or the email service fails, the
-summary in the log says `error`, and the run gets a note in **Telemetry & Health**. If neither could send,
+summary in the log says `error`, and the run gets a note in **Health**. If neither could send,
 the next scrape that finds the deal again sends the alert. If one of two did, the other does not get it
 later. The deal stays on the dashboard.
 

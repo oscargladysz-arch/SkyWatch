@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useState } from 'react'
+import { type RefObject, useEffect, useLayoutEffect, useState } from 'react'
 
 /** Current epoch ms, re-rendering every `intervalMs` (isolate to small components). */
 export function useNow(intervalMs = 1000): number {
@@ -60,10 +60,10 @@ export function useStoredState<T>(
   return [value, setValue]
 }
 
-/** Observed content-box size of an element (0 x 0 until measured). */
+/** The observed size of an element, measured before the browser paints (0 x 0 until then). */
 export function useElementSize(ref: RefObject<HTMLElement | null>): { width: number; height: number } {
   const [size, setSize] = useState({ width: 0, height: 0 })
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     const update = () => {

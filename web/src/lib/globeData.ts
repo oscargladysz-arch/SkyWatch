@@ -4,9 +4,10 @@
  *  - A trip type: per city, its best trip of that type (§7.6).
  *  - The deal slider above 0 keeps only VERIFIED arcs at least that many percent below their usual price.
  */
-import type { GlobeArc, GlobePoint, TripRef, TripType } from '../types/bundles'
+import type { GlobeArc, GlobePoint, LatLon, TripRef, TripType } from '../types/bundles'
 import { NO_DATA_COLOR, withAlpha } from './colors'
 import { type ColorMode, tripColor } from './deals'
+import { formatUsd } from './format'
 
 /** The trip-type filter of the globe and the directory: all trips, or one trip type. */
 export type TripFilter = 'all' | TripType
@@ -97,6 +98,26 @@ export function pointView(
   const trip = filter === 'all' ? point.best : bestTrip((cityArcs ?? []).filter((a) => a.trip === filter))
   if (trip === null) return { color: NO_DATA_COLOR, kind: 'no-price', trip: null }
   return { color: tripColor(trip, mode), kind: 'priced', trip }
+}
+
+/** A city the map names: "Lisbon $540", or only "Lisbon" when it has no price. */
+export interface CityName extends LatLon {
+  city: string
+  text: string
+}
+
+/** The cities the map names: the selected one, else those of the open nation, else those of the best deals, the best first. */
+export function namedCities(
+  points: readonly GlobePoint[],
+  pointViews: ReadonlyMap<string, PointView>,
+  { selectedNation, selectedCity, topCities }: { selectedNation: string | null; selectedCity: string | null; topCities: readonly string[] },
+): CityName[] {
+  const open = points.filter((p) => (selectedCity !== null ? p.city === selectedCity : p.iso2 === selectedNation))
+  const shown = open.length > 0 ? open : topCities.flatMap((c) => points.find((p) => p.city === c) ?? [])
+  return shown.map(({ city, city_name, lat, lon }) => {
+    const trip = pointViews.get(city)?.trip
+    return { city, lat, lon, text: trip ? `${city_name} ${formatUsd(trip.price_usd)}` : city_name }
+  })
 }
 
 /**

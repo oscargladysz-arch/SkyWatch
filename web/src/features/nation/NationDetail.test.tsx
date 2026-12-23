@@ -1,16 +1,14 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { type ComponentProps, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Bags, FareOption, FareView, NationBundle, NoDataReason, Scores, TelemetryDoc, TripDetail, TripType } from '../../types/bundles'
+import type { Bags, FareOption, FareView, FlightView, NationBundle, NoDataReason, Scores, TelemetryDoc, TripDetail, TripType } from '../../types/bundles'
 import { TIER_LABELS } from '../../lib/colors'
 import { DATA_BASE, clearNationCache } from '../../lib/data'
-import { SOURCE_LABELS, SOURCE_TITLES, activeTripTypes, warmupText, warmupTitle } from '../../lib/deals'
-import { formatAge, formatDateRange, formatMinutes, formatPriceDelta, formatTrip, formatUsd, formatUtc, plural } from '../../lib/format'
-import { bagsText, flightDetailsText, flightTimesText, maxStopsText } from '../../lib/tripText'
-import { type FoundTrip, WEB_ROOT, loadNation, loadSummary, loadTelemetry, masterIsoCodes, mustFindTrip, nationFiles } from '../../test/fixtures'
+import { SOURCE_LABELS, SOURCE_TITLES, activeTripTypes, warmupDays, warmupTitle } from '../../lib/deals'
+import { formatAge, formatAgeShort, formatClock, formatDates, formatDayOffset, formatMinutes, formatPriceDelta, formatTrip, formatUsd, formatUtc, plural } from '../../lib/format'
+import { bagsText, distanceText, legText, maxStopsText, nationText } from '../../lib/tripText'
+import { type FoundTrip, loadNation, loadSummary, loadTelemetry, masterIsoCodes, mustFindTrip, nationFiles } from '../../test/fixtures'
 import { NationDetail } from './NationDetail'
 import { NationPanel } from './NationPanel'
 
@@ -47,8 +45,11 @@ function reasonText({ key, trip, no_data_reason: reason, self_transfer: selfTran
   return `${NO_ITINERARY[trip]}${selfTransfer ? ', even with a self-transfer' : ''}.`
 }
 
-const warmupLabel = (trip: TripDetail) =>
-  `Warming up ${Math.min(trip.sample_days, trip.required_days)}/${plural(trip.required_days, 'day')}`
+const warmupLabel = (trip: TripDetail) => warmupDays(trip.sample_days, trip.required_days).text
+
+/** What a screen reader hears of a flight: its times and airports, then how it goes. */
+const flightText = (direction: 'Out' | 'Back', f: FlightView) =>
+  `${formatClock(f.departs)} ${f.from} to ${f.to} ${formatClock(f.arrives)}${formatDayOffset(f.departs, f.arrives)}${legText(direction, f)}`
 
 /** The deepest element whose whole text is `text`, also when child elements split it. */
 function hasText(text: string) {
@@ -91,12 +92,16 @@ function renderDetail(bundle: NationBundle, props: Partial<ComponentProps<typeof
 }
 
 const tripRow = (trip: TripDetail) => within(screen.getByTestId(`trip-row-${trip.key}`))
-/** The lines about the flights of a row, two per direction. */
-const flightLines = (trip: TripDetail) => tripRow(trip).queryAllByRole('definition').map((dd) => dd.textContent)
+const itemsOf = (row: ReturnType<typeof within>, list: string) => {
+  const found = row.queryByRole('list', { name: list })
+  return found ? within(found).getAllByRole('listitem') : []
+}
+const flightLines = (trip: TripDetail) => itemsOf(tripRow(trip), 'Flights').map((li) => li.textContent)
 const tripTypeLines = () =>
   within(screen.getByRole('region', { name: 'Best price per trip type' }))
     .getAllByRole('listitem')
     .map((li) => li.textContent)
+const tripTypeLabels = () => activeTripTypes(calendar).map((t) => t.label).filter((label) => tripTypeLines().some((line) => line?.startsWith(label)))
 
 /** What every trip row shows for its status (§10.7): how often each text that depends on the status occurs. */
 function expectTripRow(trip: TripDetail): void {
@@ -108,21 +113,20 @@ function expectTripRow(trip: TripDetail): void {
   const google = row.queryByRole('link', { name: GOOGLE_LINK })
   expect(google?.getAttribute('href') ?? null).toBe(fare?.google_flights_link ?? null)
   expect(google?.getAttribute('title') ?? null).toBe(fare && COMPARE_TITLES[trip.trip])
-  expect(flightLines(trip)).toEqual(fare ? [fare.outbound, fare.inbound].flatMap((f) => [flightTimesText(f), flightDetailsText(f)]) : [])
-  expect(row.queryByText(/ included$/)?.textContent ?? null).toBe(fare?.bags ? bagsText(fare.bags) : null)
-  expect(row.queryAllByRole('listitem').map((li) => li.textContent)).toEqual(
-    trip.alternatives.map(
-      (a) => `${formatUsd(a.price_usd)} · ${formatDateRange(a.depart_date, a.return_date)} · from ${a.origin} · ${maxStopsText(a.stops)}`,
-    ),
+  expect(flightLines(trip)).toEqual(fare ? [flightText('Out', fare.outbound), flightText('Back', fare.inbound)] : [])
+  expect(row.queryByText(/ included\.$/)?.textContent ?? null).toBe(fare?.bags ? `${bagsText(fare.bags)}.` : null)
+  expect(itemsOf(row, 'Other dates').map((li) => li.textContent)).toEqual(
+    trip.alternatives.map((a) => `${formatUsd(a.price_usd)} ${formatDates(a.depart_date, a.return_date)}, ${a.origin}, ${maxStopsText(a.stops)}`),
   )
   expect(screen.getByTestId(`trip-row-${trip.key}`).textContent).not.toMatch(/undefined|null|NaN|n\/a/)
   expect({
-    price: count(fare && formatUsd(fare.price_usd)),
+    // Another date can cost the same, so the prices in that list do not count.
+    price: fare === null ? 0 : row.queryAllByText(formatUsd(fare.price_usd)).filter((el) => el.closest('ul[aria-label="Other dates"]') === null).length,
     meaning: count(fare && `from ${fare.outbound.from}, cheapest of your six home airports`),
     dates: count(fare && formatTrip(fare.depart_date, fare.return_date, fare.days)),
-    checked: count(fare && `Checked ${formatAge(fare.observed_at, NOW)}`),
+    checked: count(fare && `Checked ${formatAge(fare.observed_at, NOW)}.`),
     selfTransfer: count('Self-transfer possible'),
-    deal: count(/ vs usual$/),
+    deal: count(/ (below|above) usual$|^At the usual price$/),
     tier: count(trip.scores.tier && TIER_LABELS[trip.scores.tier]),
     warming: count(warmupLabel(trip)),
     bestDeal: count('Best deal'),
@@ -171,14 +175,14 @@ describe.each(files)('the drill-down of %s', (file) => {
 
     const root = within(screen.getByTestId(`nation-detail-${nation.iso2}`))
     expect(root.getByRole('heading', { level: 2, name: nation.name })).toBeInTheDocument()
-    expect(tripTypeLines().map((line) => line?.split(':')[0])).toEqual(activeTripTypes(calendar).map((t) => t.label))
+    expect(tripTypeLabels()).toEqual(activeTripTypes(calendar).map((t) => t.label))
     expect(root.getAllByTestId(/^city-card-/)).toHaveLength(bundle.cities.length)
     for (const city of bundle.cities) {
       const card = within(screen.getByTestId(`city-card-${city.code}`))
       expect(card.queryAllByTestId(/^trip-row-/).map((row) => row.dataset.testid)).toEqual(city.trips.map((t) => `trip-row-${t.key}`))
       for (const trip of city.trips) expectTripRow(trip)
     }
-    expect(root.queryAllByText(hasText(`Gateway: ${nation.gateway_note}`))).toHaveLength(nation.is_gateway && nation.gateway_note ? 1 : 0)
+    expect(root.queryAllByText(hasText(`Gateway. ${nation.gateway_note}`))).toHaveLength(nation.is_gateway && nation.gateway_note ? 1 : 0)
     expect(errorSpy).not.toHaveBeenCalled()
   })
 })
@@ -221,39 +225,38 @@ const full: FoundTrip = (() => {
 })()
 
 describe('a trip row with a price', () => {
-  it('shows its parts from top to bottom', () => {
+  it('says what it is, what it costs, how you fly and which other dates there are, in this order', () => {
     renderDetail(full.nation)
-    const parts = Array.from(screen.getByTestId('trip-row-REK:long_weekend').children, (part) => part.textContent)
-    expect(parts).toEqual([
-      'Long weekendBest deal−26% vs usualGreat deal',
-      '$460from JFK, cheapest of your six home airports',
-      'Thu Jun 3 → Sun Jun 6 · 4 days',
-      'OutThu Jun 3, JFK 11:10 PM → KEF 8:55 AM +15 h 45 min · nonstop · Icelandair' +
-        'BackSun Jun 6, KEF 5:00 PM → EWR 7:40 PM6 h 40 min · 1 stop (BOS) · Delta Air Lines, JetBlue',
-      'Personal item, cabin bag and 2 checked bags included',
-      'Checked 2 hours agoSelf-transfer possible',
-      'Kiwi.comGoogle Flights',
-      expect.stringMatching(/^Usually \$621 \(median of 9 days\)/),
-      'Other dates$498 · Thu Jun 10 → Sun Jun 13 · from EWR · nonstop' +
-        '$531 · Thu Jun 17 → Sun Jun 20 · from IAD · up to 1 stop$1,240 · Thu Jul 1 → Sun Jul 4 · from PHL · up to 2 stops',
-    ])
+    expect(screen.getByTestId('trip-row-REK:long_weekend').textContent).toBe(
+      [
+        'Long weekend', 'Best deal', 'Thu Jun 3 to Sun Jun 6, 4 days', 'from JFK, cheapest of your six home airports',
+        '$460', '26% below usual', 'Great deal',
+        '11:10 PM JFK to KEF 8:55 AM +1', 'Out Thu Jun 3, 5 h 45 min, nonstop, Icelandair',
+        '5:00 PM KEF to EWR 7:40 PM', 'Back Sun Jun 6, 6 h 40 min, 1 stop (BOS), Delta Air Lines and JetBlue',
+        'Personal item, cabin bag and 2 checked bags included. ', 'Checked 2 hours ago.', 'Self-transfer possible',
+        'Long weekend in Reykjavik: daily lowest price over 4 days, usually $621, now $460', 'Usually $621 (median of 9 days)',
+        'Other dates', '$498 Jun 10 to 13, EWR, nonstop', '$531 Jun 17 to 20, IAD, up to 1 stop', '$1,240 Jul 1 to 4, PHL, up to 2 stops',
+        'Kiwi.com', 'Google Flights',
+      ].join(''),
+    )
   })
 
   it('explains the dates, the age, the deal and the self-transfer in titles', () => {
     renderDetail(full.nation)
     const row = tripRow(full.trip)
-    expect(row.getByText('Thu Jun 3 → Sun Jun 6 · 4 days')).toHaveAttribute(
+    expect(row.getByText('Thu Jun 3 to Sun Jun 6, 4 days')).toHaveAttribute(
       'title',
       'The day you leave home and the day you are back home. Thu Jun 3, 2027 to Sun Jun 6, 2027',
     )
-    expect(row.getByText('Checked 2 hours ago')).toHaveAttribute('title', formatUtc(full.trip.fare?.observed_at))
-    expect(row.getByText('−26% vs usual')).toHaveAttribute('title', '25.9% below the usual price of $621')
-    expect(row.getByText('Great deal')).toHaveStyle({ color: '#35E07D' })
+    expect(row.getByText('Checked 2 hours ago.')).toHaveAttribute('title', formatUtc(full.trip.fare?.observed_at))
+    const block = row.getByText('26% below usual').closest('[title]')
+    expect(block).toHaveAttribute('title', '25.9% below the usual price of $621')
+    expect(block).toHaveStyle({ backgroundColor: '#35E07D' })
     expect(row.getByText('Self-transfer possible')).toHaveAttribute(
       'title',
       'On the way you may have to collect your bags, change the airport and check in again. If you miss a flight, the next one does not wait for you.',
     )
-    expect(row.getByText('Thu Jun 10 → Sun Jun 13', { exact: false })).toHaveAttribute('title', 'Thu Jun 10, 2027 to Sun Jun 13, 2027')
+    expect(row.getByText('Jun 10 to 13', { exact: false })).toHaveAttribute('title', 'Thu Jun 10, 2027 to Sun Jun 13, 2027')
     expect(row.getByRole('img', { name: 'Long weekend in Reykjavik: daily lowest price over 4 days, usually $621, now $460' })).toBeInTheDocument()
   })
 
@@ -269,34 +272,27 @@ describe('a trip row with a price', () => {
       }),
     )
     expect(flightLines(far.trip)).toEqual([
-      'Thu Mar 4, JFK 9:00 PM → APW 7:45 AM +2',
-      '16 h 45 min · 2 stops (LAX, NAN) · Fiji Airways',
-      'Sat Mar 13, APW 10:15 PM → EWR 4:40 AM +1',
-      '23 h 25 min · 2 stops (NAN, LGW/LHR) · Fiji Airways',
+      '9:00 PM JFK to APW 7:45 AM +2Out Thu Mar 4, 16 h 45 min, 2 stops (LAX, NAN), Fiji Airways',
+      '10:15 PM APW to EWR 4:40 AM +1Back Sat Mar 13, 23 h 25 min, 2 stops (NAN, LGW/LHR), Fiji Airways',
     ])
+    // The line between the airports has one ring per stop.
+    expect(itemsOf(tripRow(far.trip), 'Flights').map((li) => li.querySelectorAll('[data-part="stop"]').length)).toEqual([2, 2])
     unmount()
 
     // Eastward across the date line the landing is a calendar day before the take-off.
     const inbound = { from: 'APW', to: 'EWR', departs: '2027-03-13T01:05', arrives: '2027-03-12T22:40', minutes: 935, stops: ['HNL'], airlines: [] }
     renderDetail(withFare(far, { inbound }))
-    expect(flightLines(far.trip).slice(2)).toEqual(['Sat Mar 13, APW 1:05 AM → EWR 10:40 PM −1', '15 h 35 min · 1 stop (HNL)'])
-  })
-
-  it('names the two directions, and never breaks the line with the times', () => {
-    renderDetail(full.nation)
-    const row = tripRow(full.trip)
-    expect(row.getAllByRole('term').map((dt) => dt.textContent)).toEqual(['Out', 'Back'])
-    expect(row.getAllByRole('definition').map((dd) => dd.classList.contains('whitespace-nowrap'))).toEqual([true, false, true, false])
+    expect(flightLines(far.trip)[1]).toBe('1:05 AM APW to EWR 10:40 PM −1Back Sat Mar 13, 15 h 35 min, 1 stop (HNL)')
   })
 
   it.each<[Bags | null, string | null]>([
-    [{ personal_item: 1, cabin_bag: 0, checked_bag: 0 }, 'Personal item included'],
-    [{ personal_item: 1, cabin_bag: 1, checked_bag: 0 }, 'Personal item and cabin bag included'],
-    [{ personal_item: 0, cabin_bag: 0, checked_bag: 0 }, 'No bags included'],
+    [{ personal_item: 1, cabin_bag: 0, checked_bag: 0 }, 'Personal item included.'],
+    [{ personal_item: 1, cabin_bag: 1, checked_bag: 0 }, 'Personal item and cabin bag included.'],
+    [{ personal_item: 0, cabin_bag: 0, checked_bag: 0 }, 'No bags included.'],
     [null, null],
   ])('says which bags are included: %o', (bags, text) => {
     renderDetail(withFare(full, { bags }))
-    expect(tripRow(full.trip).queryByText(/ included$/)?.textContent ?? null).toBe(text)
+    expect(tripRow(full.trip).queryByText(/ included\.$/)?.textContent ?? null).toBe(text)
   })
 
   it('links to the booking page at Kiwi.com and, to compare, to Google Flights', () => {
@@ -325,19 +321,20 @@ describe('a trip row with a price', () => {
 
   it('links the price of another date to its booking page, and shows plain text without one', () => {
     renderDetail(full.nation)
-    const [linked, ...plain] = tripRow(full.trip).getAllByRole('listitem')
+    const [linked, ...plain] = itemsOf(tripRow(full.trip), 'Other dates')
     const link = within(linked).getByRole('link', { name: '$498, open the booking page at Kiwi.com (opens in a new tab)' })
     expect(link).toHaveTextContent('$498')
     expect(link).toHaveAttribute('href', 'https://kiwi.com/u/june-10')
     expect(plain.map((li) => within(li).queryAllByRole('link').length)).toEqual([0, 0])
   })
 
-  it('shows a WARMING_UP trip with the warming pill, no deal pill and its first day of history', () => {
+  it('shows a WARMING_UP trip with the days it still needs, no verdict and its first day of history', () => {
     const { nation, trip } = mustFindTrip('WARMING_UP trip with one day of history', (t) => t.status === 'WARMING_UP' && t.sample_days === 1)
     renderDetail(nation)
     const row = tripRow(trip)
-    expect(row.getByText(`Warming up 1/${plural(trip.required_days, 'day')}`)).toHaveAttribute('title', warmupTitle(trip.required_days))
-    expect(row.queryByText(/ vs usual$/)).toBeNull()
+    expect(row.getByText('Warming up').closest('[title]')).toHaveAttribute('title', warmupTitle(trip.required_days))
+    expect(row.getByText(`1 of ${trip.required_days} days`)).toBeInTheDocument()
+    expect(row.queryByText(/ usual$/)).toBeNull()
     expect(row.getByText(`Usually ${formatUsd(trip.baseline?.median)} (median of 1 day)`)).toBeInTheDocument()
     expect(row.getByRole('link', { name: GOOGLE_LINK })).toBeInTheDocument()
   })
@@ -449,27 +446,27 @@ describe('a trip row without a price', () => {
 
 describe('a city card', () => {
   it('shows the airports, the distance, the shortest way and the trip types of Reykjavik', () => {
-    renderDetail(loadNation('IS.json'))
+    const iceland = loadNation('IS.json')
+    renderDetail(iceland)
     const card = within(screen.getByTestId('city-card-REK'))
-    expect(card.getByRole('heading', { level: 3, name: 'Reykjavik (REK)' })).toBeInTheDocument()
-    expect(card.getByText(hasText('Airports: KEF, RKV'))).toBeInTheDocument()
-    expect(
-      card.getByText('4,199 km from the nearest home airport · at least about 5 h 4 min each way, estimated from the distance'),
-    ).toBeInTheDocument()
-    expect(card.getByText('Looked for: Long weekend · Break, 8+ days · Break, 11+ days')).toBeInTheDocument()
-    expect(card.queryByText(/^Too far for:/)).toBeNull()
+    expect(card.getByRole('heading', { level: 3, name: 'Reykjavik' })).toBeInTheDocument()
+    expect(card.getByText('REK, airports KEF and RKV')).toBeInTheDocument()
+    expect(card.getByText(distanceText(iceland.cities[0]))).toBeInTheDocument()
+    expect(card.getByText('Close enough for every trip type.')).toBeInTheDocument()
   })
 
-  it('names each trip type a city is too far for, with its limit', () => {
+  it('leaves out the airport of a city that has the same code', () => {
+    const iceland = loadNation('IS.json')
+    renderDetail({ ...iceland, cities: iceland.cities.map((c) => ({ ...c, airports: ['REK'] })) })
+    expect(within(screen.getByTestId('city-card-REK')).getByText('REK')).toBeInTheDocument()
+  })
+
+  it('names each trip type a city is too far for', () => {
     const nation = summary.globe.points.find((p) => p.eligible.length === 1 && p.eligible[0] === 'break_11')
     if (!nation) throw new Error('the sample data has no city eligible only for the 11-day break')
     renderDetail(loadNation(`${nation.iso2}.json`))
     const card = within(screen.getByTestId(`city-card-${nation.city}`))
-    expect(card.getByText('Looked for: Break, 11+ days')).toBeInTheDocument()
-    expect(card.getAllByText(/^Too far for:/).map((p) => p.textContent)).toEqual([
-      'Too far for: Long weekend (limit 6 h each way)',
-      'Too far for: Break, 8+ days (limit 10 h each way)',
-    ])
+    expect(card.getByText('Looked for: Break, 11+ days. Too far for: Long weekend and Break, 8+ days.')).toBeInTheDocument()
   })
 
   it('says so when no trip type the city qualifies for is open', () => {
@@ -480,7 +477,7 @@ describe('a city card', () => {
     expect(card.queryAllByTestId(/^trip-row-/)).toHaveLength(0)
   })
 
-  it('flips "Show on globe" and reports the city', async () => {
+  it('flips "Show on map" and reports the city', async () => {
     const user = userEvent.setup()
     const iceland = loadNation('IS.json')
     const toggled: string[] = []
@@ -504,8 +501,8 @@ describe('a city card', () => {
       )
     }
     render(<Harness />)
-    const toggle = screen.getByRole('button', { name: 'Show on globe' })
-    // Below 1280 px the panel covers the globe, so the button shows only from there.
+    const toggle = screen.getByRole('button', { name: 'Show on map' })
+    // Below 1280 px the nation covers the map, so the button shows only from there.
     expect(toggle).toHaveClass('hidden', 'xl:inline-flex')
     expect(toggle).toHaveAttribute('aria-pressed', 'false')
     await user.click(toggle)
@@ -515,43 +512,34 @@ describe('a city card', () => {
     expect(toggled).toEqual(['REK', 'REK'])
   })
 
-  it.each(['MC', 'AD', 'LI', 'SM'])('shows the gateway notes of %s', (iso) => {
+  it.each(['MC', 'AD', 'LI', 'SM'])('shows the gateway note of %s once', (iso) => {
     const bundle = loadNation(`${iso}.json`)
-    const { nation } = bundle
+    const { nation, cities } = bundle
     expect(nation.is_gateway).toBe(true)
-    renderDetail(bundle)
-    expect(screen.getByText(hasText(`Gateway: ${nation.gateway_note}`))).toBeInTheDocument()
-    for (const city of bundle.cities.filter((c) => c.is_gateway)) {
-      expect(within(screen.getByTestId(`city-card-${city.code}`)).getByText(city.gateway_note ?? '')).toBeInTheDocument()
+    const { unmount } = renderDetail(bundle)
+    for (const note of new Set([nation.gateway_note, ...cities.map((c) => c.gateway_note)])) {
+      expect(screen.getAllByText(hasText(`Gateway. ${note}`))).toHaveLength(1)
     }
+    unmount()
+    // A city with a note of its own shows that one too.
+    renderDetail({ ...bundle, cities: cities.map((c) => ({ ...c, gateway_note: 'Take the bus from the airport.' })) })
+    expect(within(screen.getByTestId(`city-card-${cities[0].code}`)).getByText(hasText('Gateway. Take the bus from the airport.'))).toBeInTheDocument()
   })
 })
 
 describe('the nation header', () => {
-  it('shows the region, the continent, the coverage pill and the trips with a price', () => {
-    const iceland = loadNation('IS.json')
-    const { nation } = iceland
-    const pills: Record<string, string> = { LIVE: 'Deal scores', WARMING_UP: 'Warming up', NO_DATA: 'No price' }
-    for (const coverage of ['LIVE', 'WARMING_UP', 'NO_DATA'] as const) {
-      const { unmount } = renderDetail({ ...iceland, nation: { ...nation, coverage } })
-      expect(screen.getByText('Europe')).toBeInTheDocument()
-      expect(screen.getByText(pills[coverage])).toBeInTheDocument()
-      expect(screen.getByText(hasText(`Trips with a price ${nation.trips_with_fares} of ${nation.trips_total}`))).toBeInTheDocument()
-      unmount()
-    }
-  })
-
-  it('names the continent only when the region is another word', () => {
+  it('says where the nation is and how many of its trips have a price and a deal score', () => {
     const peru = loadNation('PE.json')
     renderDetail(peru)
-    expect(screen.getByText('South America · Americas')).toBeInTheDocument()
+    expect(screen.getByText(nationText(peru.nation))).toBeInTheDocument()
+    expect(screen.getByText(/^South America, Americas\. /)).toBeInTheDocument()
   })
 
   it('marks a restricted nation, with its note when it has one', () => {
     const iceland = loadNation('IS.json')
     const note = 'Entry needs a permit arranged in advance.'
     const withNote = renderDetail({ ...iceland, nation: { ...iceland.nation, restricted: true, restriction_note: note } })
-    expect(screen.getByText(hasText(`Restricted: ${note}`))).toBeInTheDocument()
+    expect(screen.getByText(hasText(`Restricted. ${note}`))).toBeInTheDocument()
     withNote.unmount()
     const withoutNote = renderDetail({ ...iceland, nation: { ...iceland.nation, restricted: true, restriction_note: null } })
     expect(screen.getByText('Restricted.')).toBeInTheDocument()
@@ -560,7 +548,7 @@ describe('the nation header', () => {
     expect(screen.queryByText(/^Restricted/)).toBeNull()
   })
 
-  it('gives the best price of each trip type with its dates, deal and age', () => {
+  it('gives the best price of each trip type with its dates, its age and its verdict', () => {
     const iceland = loadNation('IS.json')
     renderDetail(iceland)
     expect(tripTypeLines()).toEqual(
@@ -568,18 +556,17 @@ describe('the nation header', () => {
         const ref = iceland.nation.by_trip[trip]
         if (!ref) throw new Error(`Iceland has no ${trip} price in the sample data`)
         const { drop_pct: dropPct } = ref.scores
-        const deal = dropPct === null ? warmupText(ref.sample_days, settings.min_baseline_days) : `${formatPriceDelta(dropPct)} vs usual`
-        const dates = formatDateRange(ref.depart_date, ref.return_date)
-        return `${label}: ${formatUsd(ref.price_usd)} · ${dates} · ${deal} · checked ${formatAge(ref.observed_at, NOW)}`
+        const verdict = dropPct === null ? warmupDays(ref.sample_days, settings.min_baseline_days).text : formatPriceDelta(dropPct)
+        return `${label}${formatDates(ref.depart_date, ref.return_date)}, ${formatAgeShort(ref.observed_at, NOW)}${formatUsd(ref.price_usd)}${verdict}`
       }),
     )
   })
 
-  it('says "no price" for an eligible trip type without a price', () => {
+  it('says "No price" for an eligible trip type without a price', () => {
     const nation = summary.nations.find((n) => n.by_trip.long_weekend === null && summary.globe.points.some((p) => p.iso2 === n.iso2 && p.eligible.includes('long_weekend')))
     if (!nation) throw new Error('the sample data has no nation within reach of a long weekend without its price')
     renderDetail(loadNation(`${nation.iso2}.json`))
-    expect(tripTypeLines()).toContain('Long weekend: no price')
+    expect(tripTypeLines()).toContain('Long weekendNo price')
   })
 
   it('says how long the shortest way takes when no city is close enough', () => {
@@ -588,16 +575,14 @@ describe('the nation header', () => {
     const bundle = loadNation(`${point.iso2}.json`)
     const shortest = formatMinutes(Math.min(...bundle.cities.map((c) => c.min_travel_minutes)))
     renderDetail(bundle)
-    expect(tripTypeLines()).toContain(
-      `Long weekend: too far. By distance alone the trip takes at least about ${shortest} each way; the limit is 6 h.`,
-    )
+    expect(tripTypeLines()).toContain(`Long weekendToo far, about ${shortest} each way`)
   })
 
   it('has one line per trip type with an active slot, and none while the nation file loads', () => {
     const iceland = loadNation('IS.json')
     const withoutLongWeekend = { ...calendar, slots: calendar.slots.filter((s) => s.trip !== 'long_weekend') }
     const { unmount } = renderDetail(iceland, { calendar: withoutLongWeekend })
-    expect(tripTypeLines().map((line) => line?.split(':')[0])).toEqual(['Break, 8+ days', 'Break, 11+ days'])
+    expect(tripTypeLabels()).toEqual(['Break, 8+ days', 'Break, 11+ days'])
     unmount()
 
     const second = renderDetail(iceland, { calendar: { ...calendar, slots: [] } })
@@ -665,7 +650,7 @@ describe('the nation panel', () => {
     expect(screen.getAllByTestId(/^trip-row-/)).toHaveLength(iceland.cities[0].trips.length)
     const priced = iceland.cities[0].trips.find((t) => t.fare !== null)
     if (!priced?.fare) throw new Error('Reykjavik has no price in the sample data')
-    expect(tripRow(priced).getByText(`Checked ${formatAge(priced.fare.observed_at, NOW)}`)).toBeInTheDocument()
+    expect(tripRow(priced).getByText(`Checked ${formatAge(priced.fare.observed_at, NOW)}.`)).toBeInTheDocument()
   })
 
   it('lets the ages tick', async () => {
@@ -676,15 +661,15 @@ describe('the nation panel', () => {
     renderPanel()
     await screen.findByTestId('city-card-REK')
     const line = iceland.nation.by_trip.long_weekend
-    expect(tripRow(full.trip).getByText('Checked within the last hour')).toBeInTheDocument()
+    expect(tripRow(full.trip).getByText('Checked within the last hour.')).toBeInTheDocument()
     expect(tripRow(trip).getByText('Last answer within the last hour')).toBeInTheDocument()
-    expect(tripTypeLines()[0]).toMatch(new RegExp(`checked ${formatAge(line?.observed_at, NOW)}$`))
+    expect(tripTypeLines()[0]).toContain(`, ${formatAgeShort(line?.observed_at, NOW)}`)
     act(() => {
       vi.advanceTimersByTime(48 * HOUR)
     })
-    expect(tripRow(full.trip).getByText('Checked 2 days ago')).toBeInTheDocument()
+    expect(tripRow(full.trip).getByText('Checked 2 days ago.')).toBeInTheDocument()
     expect(tripRow(trip).getByText('Last answer 2 days ago')).toBeInTheDocument()
-    expect(tripTypeLines()[0]).toMatch(new RegExp(`checked ${formatAge(line?.observed_at, NOW + 48 * HOUR)}$`))
+    expect(tripTypeLines()[0]).toContain(`, ${formatAgeShort(line?.observed_at, NOW + 48 * HOUR)}`)
   })
 
   it.each([
@@ -736,6 +721,7 @@ describe('the nation panel', () => {
     const mock = stubFetch(reply(404))
     renderPanel({ iso2: 'XX' })
     expect(screen.getByRole('heading', { level: 2, name: 'Unknown nation code' })).toBeInTheDocument()
+    expect(screen.getByText(hasText('No watched nation has the code XX. Pick one from the list.'))).toBeInTheDocument()
     expect(mock).not.toHaveBeenCalled()
   })
 
@@ -747,29 +733,5 @@ describe('the nation panel', () => {
     await screen.findByTestId('city-card-REK')
     await user.click(screen.getByRole('button', { name: 'Close nation details (Esc)' }))
     expect(onClose).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe('the layout of a trip row', () => {
-  const css = readFileSync(join(WEB_ROOT, 'src', 'index.css'), 'utf8')
-  const phone = css.slice(css.indexOf('.trip-row {'), css.indexOf('@container nation'))
-  const wide = css.slice(css.indexOf('@container nation'), css.indexOf('/* react-globe.gl tooltip'))
-  const areas = [...(/grid-template-areas:([^;]+);/.exec(wide)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1].split(' '))
-
-  it('has one column on a phone, so the links stand below the age', () => {
-    expect(phone).toMatch(/^\.trip-row \{\s*display: grid;\s*grid-template-columns: minmax\(0, 1fr\);\s*\}/)
-    expect(phone).not.toContain('grid-area')
-  })
-
-  it('gives every part its place in a wide panel, and the flights the whole width', () => {
-    renderDetail(full.nation)
-    const row = screen.getByTestId('trip-row-REK:long_weekend')
-    const parts = Array.from(row.children, (part) => /trip-(\w+)/.exec(part.className)?.[1])
-    expect(parts).not.toContain(undefined)
-    for (const part of [...parts, 'reason']) {
-      expect(areas.flat()).toContain(part)
-      expect(wide).toMatch(new RegExp(`\\.trip-${part} \\{\\s*grid-area: ${part};`))
-    }
-    expect(areas).toContainEqual(['flights', 'flights'])
   })
 })
