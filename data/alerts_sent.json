@@ -1,0 +1,8 @@
+{
+"entries":[
+{"channels":["email","telegram"],"depart_date":"2027-05-18","drop_pct":43.3,"median":1619.0,"price_usd":918,"return_date":"2027-05-26","sent_at":"2026-12-29T11:47:18Z","trip":"SAO:break_8@postgrad-2027"}
+],
+"mode":"live",
+"schema_version":2,
+"updated_at":"2026-12-29T11:47:18Z"
+}
