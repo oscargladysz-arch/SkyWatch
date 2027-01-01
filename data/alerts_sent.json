@@ -9,9 +9,10 @@
 {"channels":["email","telegram"],"depart_date":"2027-03-05","drop_pct":35.3,"median":1438.0,"price_usd":930,"return_date":"2027-03-13","sent_at":"2026-12-30T11:47:20Z","trip":"HEL:break_8@spring-2027"},
 {"channels":["email","telegram"],"depart_date":"2027-05-18","drop_pct":21.8,"median":1420.0,"price_usd":1110,"return_date":"2027-06-02","sent_at":"2026-12-30T11:47:20Z","trip":"TYO:break_11@postgrad-2027"},
 {"channels":["email","telegram"],"depart_date":"2027-03-04","drop_pct":20.1,"median":778.0,"price_usd":622,"return_date":"2027-03-14","sent_at":"2026-12-30T11:47:20Z","trip":"UIO:break_11@spring-2027"},
-{"channels":["email","telegram"],"depart_date":"2027-03-04","drop_pct":49.1,"median":1510.0,"price_usd":769,"return_date":"2027-03-14","sent_at":"2026-12-30T23:42:09Z","trip":"PTY:break_11@spring-2027"}
+{"channels":["email","telegram"],"depart_date":"2027-03-04","drop_pct":49.1,"median":1510.0,"price_usd":769,"return_date":"2027-03-14","sent_at":"2026-12-30T23:42:09Z","trip":"PTY:break_11@spring-2027"},
+{"channels":["email","telegram"],"depart_date":"2027-06-04","drop_pct":27.8,"median":1279.0,"price_usd":924,"return_date":"2027-06-16","sent_at":"2027-01-01T11:47:15Z","trip":"DOM:break_11@postgrad-2027"}
 ],
 "mode":"live",
 "schema_version":2,
-"updated_at":"2026-12-30T23:42:09Z"
+"updated_at":"2027-01-01T11:47:15Z"
 }
